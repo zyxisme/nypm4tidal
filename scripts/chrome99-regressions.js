@@ -25,6 +25,8 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     source: '(' + installFixtures.toString() + ')()',
   });
 
+  await checkArtwork({ send, evaluate, goto, expect, wait });
+
   await goto('/daily?case=empty', 700);
   await wait("window.release && !!document.querySelector('.daily-page .page-loading')", 'daily loading indicator');
   await evaluate('release()');
@@ -101,8 +103,64 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   expect(await evaluate('!playbackRequests'), 'offline playback uses no playback API');
 };
 
+async function checkArtwork({ send, evaluate, goto, expect, wait }) {
+  const theme = value => send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-color-scheme', value }],
+  });
+  await send('Network.enable');
+  await send('Network.setBlockedURLs', { urls: ['*resources.tidal.com/images/*'] });
+  await send('Emulation.setDeviceMetricsOverride', { width: 800, height: 720, deviceScaleFactor: 1, mobile: false });
+  await theme('dark');
+  await goto('/?case=artwork', 700);
+  await wait("!!document.querySelector('.home .cover-row img') && imageErrors.length > 0", 'artwork fixture rendered');
+  await evaluate("document.querySelector('.daily-recommend-card').scrollIntoView({block:'center'})");
+  await wait("document.querySelector('.daily-recommend-card img').naturalWidth > 0", 'daily cover decoded');
+  await wait("[...document.querySelectorAll('.cover-row img')].every(i => i.complete && i.naturalWidth)", 'all artwork retries settled');
+  expect(await evaluate(`(() => {
+    const ids = Array.from(document.querySelectorAll('.artist-row .item .title a'), a => a.pathname);
+    return ids.sort().join(',') === '/artist/1,/artist/2';
+  })()`), 'top albums and tracks supply distinct artists when the dedicated list is absent');
+  expect(await evaluate("imageErrors.some(u => u.endsWith('/test/artist/750x750.jpg'))"),
+    'a later credit can supply a missing portrait for the same artist');
+  expect(await evaluate(`(() => {
+    const covers = [...document.querySelectorAll('.cover-row .cover img')];
+    return covers.length > 0 && covers.every(i => i.nextElementSibling.style.backgroundImage.includes(i.currentSrc) && i.src.endsWith(
+      i.closest('.artist') ? '/img/default-avatar.svg' : '/img/default-cover.svg'));
+  })()`), 'failed artwork uses local placeholders');
+  expect(await evaluate(`imageErrors.filter(u => u.includes('/test/cover/')).map(u => u.split('/').pop()).join(',') === '640x640.jpg,320x320.jpg'`),
+    'a failed cover retries one smaller image and stops');
+  expect(await evaluate(`[...document.querySelectorAll('.cover-row .cover-container')].every(c => {
+    const img = c.querySelector('img'), mask = c.firstElementChild;
+    const a = img.getBoundingClientRect(), b = mask.getBoundingClientRect();
+    return ['left','top','right','bottom'].every(k => a[k] === b[k]) &&
+      getComputedStyle(mask).borderRadius === getComputedStyle(img).borderRadius &&
+      getComputedStyle(mask).backgroundColor === 'rgba(0, 0, 0, 0.38)';
+  })`), 'dark overlays fit the complete rounded or circular artwork');
+  expect(await evaluate(`(() => {
+    const card = document.querySelector('.daily-recommend-card'), img = card.querySelector('img');
+    const animation = img.getAnimations()[0];
+    animation.pause();
+    animation.currentTime = animation.effect.getTiming().duration;
+    return img.getBoundingClientRect().bottom >= card.getBoundingClientRect().bottom;
+  })()`), 'daily image covers the bottom of a narrow card at the end of its animation');
+  await theme('light');
+  await wait("document.body.dataset.theme === 'light'", 'system appearance change applied');
+  expect(await evaluate(`document.body.dataset.theme === 'light' && document.documentElement.dataset.theme === 'light' &&
+    getComputedStyle(document.querySelector('.cover-row .cover-container').firstElementChild).backgroundColor === 'rgba(0, 0, 0, 0)'`),
+    'automatic appearance follows system changes without reloading');
+  await send('Emulation.clearDeviceMetricsOverride');
+  await send('Emulation.setEmulatedMedia', { features: [] });
+  await send('Network.setBlockedURLs', { urls: [] });
+}
+
 function installFixtures() {
   const test = new URL(location.href).searchParams.get('case');
+  if (test === 'artwork') {
+    window.imageErrors = [];
+    document.addEventListener('error', e => {
+      if (e.target instanceof HTMLImageElement) imageErrors.push(e.target.src);
+    }, true);
+  }
   const native = window.fetch.bind(window);
   const result = (data, status = 200) => new Response(JSON.stringify(data), { status });
   const user = { id: 8, nickname: 'Test' };
@@ -131,7 +189,20 @@ function installFixtures() {
         window.likeChange = await input.text();
         return result(null);
       case '/api/explore/links': return result([]);
-      case '/api/page': return result({ modules: [], title: 'Home' });
+      case '/api/page': {
+        if (test !== 'artwork') return result({ modules: [], title: 'Home' });
+        const artist = { id: 1, name: 'One', picture: 'test/artist' };
+        const modules = url.searchParams.get('name') === 'pages/home'
+          ? [{ kind: 'PLAYLIST_LIST', title: 'From our editors', total: 1,
+              items: [{ playlist: { ...playlist('art', 'Art'), cover: 'test/cover' } }] }]
+          : [{ kind: 'TRACK_LIST', title: 'Tracks', total: 1, items: [
+               { track: { ...track(5), artists: [{ id: 1, name: 'One' }] } },
+             ] },
+             { kind: 'ALBUM_LIST', title: 'Albums', total: 1, items: [
+               { album: { id: 7, title: 'Album', artists: [artist, { id: 2, name: 'Two' }] } },
+             ] }];
+        return result({ modules, title: 'Home' });
+      }
       case '/api/mixes':
         window.mixRequests++;
         if (test === 'switch') {

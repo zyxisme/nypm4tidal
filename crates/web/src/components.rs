@@ -330,7 +330,11 @@ pub fn Cover(
         String::new()
     };
     let play_style = format!("width:{play_size}%;height:{play_size}%;");
-    let shadow_style = format!("background-image:url('{}');", image.replace('\'', "%27"));
+    let image_error = if is_artist {
+        util::avatar_error
+    } else {
+        util::cover_error
+    };
     // Covers stored by a download are shown when offline. The signal
     // starts at the network URL and flips to the local blob once read.
     let image_for_img = match kind.as_str() {
@@ -390,7 +394,7 @@ pub fn Cover(
             on:click=on_cover_click
         >
             <div class="cover-container">
-                <div class="shade">
+                <div class="cover-shade">
                     <Show when=move || focus.get()>
                         <button class="play-button" style=play_style.clone() on:click=on_play_click.clone()>
                             <Icon name="play" />
@@ -399,6 +403,8 @@ pub fn Cover(
                 </div>
                 <img
                     src=move || image_for_img.get()
+                    on:error=image_error
+                    on:load=util::sync_cover_shadow
                     style=img_style
                     class=img_class
                     loading="lazy"
@@ -407,7 +413,6 @@ pub fn Cover(
                 <div
                     class="shadow"
                     class:visible=move || focus.get() || always_show_shadow
-                    style=shadow_style
                 ></div>
             </div>
         </div>
@@ -871,6 +876,7 @@ pub fn TrackList(
                     {(!is_album).then(|| view! {
                         <img
                             src=cover.clone()
+                            on:error=util::cover_error
                             loading="lazy"
                             class:hover=move || hover.get()
                             on:click=go_album.clone()
@@ -984,7 +990,7 @@ pub fn DailyTracksCard() -> impl IntoView {
     };
     view! {
         <div class="daily-recommend-card" on:click=go>
-            <img src=cover_url loading="lazy" alt="" />
+            <img src=cover_url on:error=util::cover_error loading="lazy" alt="" />
             <div class="container">
                 <div class="title-box">
                     <div class="title">
@@ -1061,11 +1067,12 @@ pub fn FMCard() -> impl IntoView {
         view! {
             <div class="fm" style=move || format!("background:{};", background.get()) data-theme="dark">
                 {(!next_cover.is_empty()).then(|| view! {
-                    <img src=next_cover style="display:none" loading="lazy" alt="" />
+                    <img src=next_cover on:error=util::cover_error style="display:none" loading="lazy" alt="" />
                 })}
                 <img
                     class="cover"
                     src=cover
+                    on:error=util::cover_error
                     loading="lazy"
                     alt=""
                     on:click=move |_| {
@@ -1139,11 +1146,10 @@ pub fn MvRow(
                             nav_click(&format!("/mv/{id}?autoplay={autoplay}"), Default::default());
                         }
                     >
-                        <img src=cover.clone() loading="lazy" alt="" />
+                        <img src=cover on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
                         <div
                             class="shadow"
                             class:visible=move || hover.get()
-                            style=format!("background:url('{}');", cover.replace('\'', "%27"))
                         ></div>
                     </div>
                     <div class="info">
@@ -1259,7 +1265,7 @@ pub fn Navbar() -> impl IntoView {
                         </div>
                     </div>
                 </div>
-                <img class="avatar" src=avatar_url loading="lazy" alt="" on:click=avatar_click />
+                <img class="avatar" src=avatar_url on:error=util::avatar_error loading="lazy" alt="" on:click=avatar_click />
             </div>
         </nav>
     }
@@ -1432,6 +1438,7 @@ pub fn PlayerBar() -> impl IntoView {
                                 <div class="container" on:click=|ev| ev.stop_propagation()>
                                     <img
                                         src=cover
+                                        on:error=util::cover_error
                                         loading="lazy"
                                         alt=""
                                         on:click=move |_| {
@@ -1852,7 +1859,7 @@ pub fn ContextMenuHost() -> impl IntoView {
                     view! {
                         <>
                             <div class="item-info">
-                                <img src=cover loading="lazy" alt="" />
+                                <img src=cover on:error=util::cover_error loading="lazy" alt="" />
                                 <div class="info">
                                     <div class="title">{track_name.clone()}</div>
                                     <div class="subtitle">{track_artists.clone()}</div>
@@ -2235,7 +2242,7 @@ pub fn ModalsHost() -> impl IntoView {
                                     }
                                 });
                             }>
-                                <img src=cover loading="lazy" alt="" />
+                                <img src=cover on:error=util::cover_error loading="lazy" alt="" />
                                 <div class="info">
                                     <div class="title">{name}</div>
                                     <div class="track-count">{format!("{count} 首")}</div>

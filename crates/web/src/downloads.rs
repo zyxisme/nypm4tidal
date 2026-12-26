@@ -518,7 +518,13 @@ async fn download_artist_images(track: &shared::Track, signal: Option<&web_sys::
             continue;
         }
         let url = artist.image(512);
-        if let Some(bytes) = fetch_optional(&url, signal).await {
+        let mut bytes = fetch_optional(&url, signal).await;
+        if bytes.is_none()
+            && let Some(smaller) = shared::smaller_image_url(&url)
+        {
+            bytes = fetch_optional(&smaller, signal).await;
+        }
+        if let Some(bytes) = bytes {
             let _ = cache::put_image(&key, &bytes).await;
         }
     }

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use shared::{Artist, LikedIds, Playlist, Track, UserProfile, Video};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub const DARK_MEDIA_QUERY: &str = "(prefers-color-scheme: dark)";
+
 /// Pseudo playlist id of the user's liked tracks on the library page.
 pub const LIKED_PLAYLIST_ID: &str = "liked";
 
@@ -295,7 +297,7 @@ impl Settings {
             "dark" => "dark",
             _ => {
                 let prefers_dark = web_sys::window()
-                    .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
+                    .and_then(|w| w.match_media(DARK_MEDIA_QUERY).ok().flatten())
                     .map(|m| m.matches())
                     .unwrap_or(false);
                 if prefers_dark { "dark" } else { "light" }

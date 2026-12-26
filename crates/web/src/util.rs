@@ -7,6 +7,47 @@ use wasm_bindgen::{JsCast, JsValue};
 /// Every localStorage key of the app starts with this prefix.
 const STORAGE_PREFIX: &str = "nypm4tidal.";
 
+pub fn cover_error(event: web_sys::ErrorEvent) {
+    retry_artwork(event.into(), shared::DEFAULT_COVER);
+}
+
+pub fn avatar_error(event: web_sys::ErrorEvent) {
+    retry_artwork(event.into(), shared::DEFAULT_AVATAR);
+}
+
+fn artwork_target(event: web_sys::Event) -> Option<web_sys::HtmlImageElement> {
+    event.target()?.dyn_into().ok()
+}
+
+fn retry_artwork(event: web_sys::Event, placeholder: &str) {
+    let Some(img) = artwork_target(event) else {
+        return;
+    };
+    let src = img.get_attribute("src").unwrap_or_default();
+    // A pending IndexedDB hit or track change may already have replaced the failed URL.
+    if src != placeholder && img.complete() && img.natural_width() == 0 {
+        let retry = shared::smaller_image_url(&src);
+        img.set_src(retry.as_deref().unwrap_or(placeholder));
+    }
+}
+
+/// Use the actual decoded cover for its shadow, including offline and fallback images.
+pub fn sync_cover_shadow(event: web_sys::Event) {
+    let Some(img) = artwork_target(event) else {
+        return;
+    };
+    if let Some(shadow) = img
+        .next_element_sibling()
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+        && shadow.class_list().contains("shadow")
+    {
+        let url = img.current_src().replace('\'', "%27");
+        let _ = shadow
+            .style()
+            .set_property("background-image", &format!("url('{url}')"));
+    }
+}
+
 pub fn storage_get(key: &str) -> Option<String> {
     web_sys::window()?
         .local_storage()

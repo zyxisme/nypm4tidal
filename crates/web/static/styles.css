@@ -507,6 +507,9 @@ nav .right-part .avatar:hover {
 .cover-container {
   position: relative;
 }
+.cover-container > img {
+  box-sizing: border-box;
+}
 .cover img {
   border-radius: 0.75em;
   width: 100%;
@@ -522,16 +525,18 @@ nav .right-part .avatar:hover {
 .cover-hover:hover {
   cursor: pointer;
 }
-.cover .shade {
+.cover-shade {
   position: absolute;
-  top: 0;
-  height: calc(100% - 3px);
-  width: 100%;
+  inset: 0;
+  border-radius: 0.75em;
   background: transparent;
   display: flex;
   justify-content: center;
   align-items: center;
   z-index: 2;
+}
+[data-theme='dark'] .cover-shade {
+  background: rgba(0, 0, 0, 0.38);
 }
 .cover .play-button {
   display: flex;
@@ -577,6 +582,7 @@ nav .right-part .avatar:hover {
   opacity: 1;
 }
 .cover.artist .shadow,
+.cover.artist .cover-shade,
 .cover.artist img {
   border-radius: 50%;
 }
@@ -618,9 +624,6 @@ nav .right-part .avatar:hover {
   display: flex;
   flex-direction: column;
   text-align: center;
-}
-.cover-row .item.artist .cover {
-  display: flex;
 }
 .cover-row .item.artist .title {
   margin-top: 4px;
@@ -922,8 +925,9 @@ nav .right-part .avatar:hover {
 }
 
 .daily-recommend-card {
+  --card-height: 198px;
   border-radius: 1rem;
-  height: 198px;
+  height: var(--card-height);
   cursor: pointer;
   position: relative;
   overflow: hidden;
@@ -934,13 +938,15 @@ nav .right-part .avatar:hover {
   top: 0;
   left: 0;
   width: 100%;
+  min-height: 100%;
+  object-fit: cover;
   animation: daily-move 38s infinite;
   animation-direction: alternate;
   z-index: -1;
 }
 .daily-recommend-card .container {
   background: linear-gradient(to left, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.28));
-  height: 198px;
+  height: 100%;
   width: 50%;
   display: flex;
   align-items: center;
@@ -1002,7 +1008,7 @@ nav .right-part .avatar:hover {
     transform: translateY(0);
   }
   100% {
-    transform: translateY(-50%);
+    transform: translateY(max(-50%, var(--card-height) - 100%));
   }
 }
 

@@ -354,7 +354,7 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                         view! {
                             <div class="user-info">
                                 <h1>
-                                    <img class="avatar" src=avatar loading="lazy" alt="" />
+                                    <img class="avatar" src=avatar on:error=crate::util::avatar_error loading="lazy" alt="" />
                                     {format!("{nickname}喜欢的音乐")}
                                 </h1>
                                 <div class="search-box-likepage" on:click=move |_| search_open.set(true)>

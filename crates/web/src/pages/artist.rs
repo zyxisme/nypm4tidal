@@ -221,7 +221,7 @@ pub fn ArtistPage() -> impl IntoView {
                     view! {
                         <div class="artist-info" on:contextmenu=open_menu_ev>
                             <div class="head">
-                                <img src=image loading="lazy" alt="" />
+                                <img src=image on:error=util::avatar_error loading="lazy" alt="" />
                             </div>
                             <div>
                                 <div class="name">{name.clone()}</div>
@@ -301,11 +301,10 @@ pub fn ArtistPage() -> impl IntoView {
                                                         nav_sv.with_value(|n| n(&nav_cover, Default::default()));
                                                     }
                                                 >
-                                                    <img src=cover.clone() loading="lazy" alt="" />
+                                                    <img src=cover on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
                                                     <div
                                                         class="shadow"
                                                         class:visible=move || hover.get()
-                                                        style=format!("background:url('{}');", cover.replace('\'', "%27"))
                                                     ></div>
                                                 </div>
                                                 <div class="info">

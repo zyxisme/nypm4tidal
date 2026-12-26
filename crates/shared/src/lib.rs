@@ -70,16 +70,19 @@ pub const DEFAULT_COVER: &str = "/img/default-cover.svg";
 /// Local placeholder shown for users without a profile picture.
 pub const DEFAULT_AVATAR: &str = "/img/default-avatar.svg";
 
-/// Square artwork URL for an image UUID (album covers, artist pictures,
-/// square playlist covers). Empty when there is no UUID.
+/// Square album and playlist covers. Artist pictures use a different size set.
 pub fn image_url(uuid: &str, size: u32) -> String {
-    if uuid.is_empty() {
-        return String::new();
-    }
     let side = SQUARE_SIZES
         .into_iter()
         .find(|s| *s >= size)
         .unwrap_or(1280);
+    square_image_url(uuid, side)
+}
+
+fn square_image_url(uuid: &str, side: u32) -> String {
+    if uuid.is_empty() {
+        return String::new();
+    }
     format!(
         "https://resources.tidal.com/images/{}/{side}x{side}.jpg",
         uuid.replace('-', "/")
@@ -99,6 +102,20 @@ pub fn wide_image_url(uuid: &str, width: u32) -> String {
         "https://resources.tidal.com/images/{}/{w}x{h}.jpg",
         uuid.replace('-', "/")
     )
+}
+
+/// One smaller rendition for a failed CDN image, never a retry loop.
+pub fn smaller_image_url(url: &str) -> Option<String> {
+    let (base, file) = url.rsplit_once('/')?;
+    base.strip_prefix("https://resources.tidal.com/images/")?;
+    let smaller = match file {
+        "480x480.jpg" | "640x640.jpg" | "750x750.jpg" | "1080x1080.jpg" | "1280x1280.jpg" => {
+            "320x320.jpg"
+        }
+        "480x320.jpg" | "750x500.jpg" | "1080x720.jpg" => "160x107.jpg",
+        _ => return None,
+    };
+    Some(format!("{base}/{smaller}"))
 }
 
 // ---------------- proxy URLs ----------------
@@ -166,7 +183,13 @@ pub struct Artist {
 impl Artist {
     /// Square artist picture at about `size` pixels; empty without artwork.
     pub fn image(&self, size: u32) -> String {
-        image_url(self.picture.as_deref().unwrap_or(""), size)
+        // Album sizes such as 640 and 1080 return 403 on many portraits.
+        let side = match size {
+            ..=320 => 320,
+            321..=480 => 480,
+            _ => 750,
+        };
+        square_image_url(self.picture.as_deref().unwrap_or(""), side)
     }
 
     pub fn image_or_default(&self, size: u32) -> String {
@@ -867,4 +890,46 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+#[cfg(test)]
+mod artwork_tests {
+    use super::*;
+
+    #[test]
+    fn artists_use_portrait_sizes_without_changing_album_covers() {
+        let artist = Artist {
+            picture: Some("aa-bb".into()),
+            ..Artist::default()
+        };
+        for (requested, side) in [(320, 320), (450, 480), (512, 750), (1024, 750)] {
+            assert_eq!(
+                artist.image(requested),
+                format!("https://resources.tidal.com/images/aa/bb/{side}x{side}.jpg")
+            );
+        }
+        assert_eq!(Artist::default().image_or_default(512), DEFAULT_AVATAR);
+        assert!(image_url("aa-bb", 512).ends_with("/640x640.jpg"));
+        assert!(image_url("aa-bb", 1024).ends_with("/1080x1080.jpg"));
+    }
+
+    #[test]
+    fn artwork_retries_are_bounded_and_keep_the_aspect_ratio() {
+        for (src, retry) in [
+            (image_url("aa-bb", 640), image_url("aa-bb", 320)),
+            (image_url("aa-bb", 750), image_url("aa-bb", 320)),
+            (wide_image_url("aa-bb", 480), wide_image_url("aa-bb", 160)),
+        ] {
+            assert_eq!(smaller_image_url(&src), Some(retry.clone()));
+            assert_eq!(smaller_image_url(&retry), None);
+        }
+        for src in [
+            DEFAULT_AVATAR,
+            DEFAULT_COVER,
+            "blob:test",
+            "https://example.org/640x640.jpg",
+        ] {
+            assert_eq!(smaller_image_url(src), None);
+        }
+    }
 }

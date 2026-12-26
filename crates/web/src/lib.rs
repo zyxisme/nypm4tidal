@@ -55,13 +55,24 @@ fn App() -> impl IntoView {
     // treated as disposable cache.
     request_persistent_storage();
 
-    // Apply theme whenever settings change.
-    let ctx_theme = ctx.clone();
+    // Manual choices win over system appearance changes.
+    let settings = ctx.settings;
     Effect::new(move |_| {
-        let _settings = ctx_theme.settings.get();
-        let s = ctx_theme.settings.get_untracked();
-        s.apply_theme();
+        settings.with(store::Settings::apply_theme);
     });
+    if let Some(query) =
+        web_sys::window().and_then(|w| w.match_media(store::DARK_MEDIA_QUERY).ok().flatten())
+    {
+        let on_change = Closure::<dyn FnMut()>::new(move || {
+            settings.with_untracked(|s| {
+                if s.appearance == "auto" {
+                    s.apply_theme();
+                }
+            });
+        });
+        query.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+        on_change.forget();
+    }
 
     // Persist player state for restoring on reload.
     let ctx_persist = ctx.clone();

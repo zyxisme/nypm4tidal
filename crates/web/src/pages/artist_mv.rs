@@ -108,7 +108,7 @@ pub fn ArtistMvPage() -> impl IntoView {
                     let avatar = artist.image_or_default(1024);
                     view! {
                         <h1>
-                            <img class="avatar" src=avatar loading="lazy" alt="" />
+                            <img class="avatar" src=avatar on:error=crate::util::avatar_error loading="lazy" alt="" />
                             {format!("{name}'s Music Videos")}
                         </h1>
                         {move || view! { <MvRow mvs=mvs.get() subtitle="publishTime".to_string() /> }}

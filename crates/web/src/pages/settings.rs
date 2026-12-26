@@ -256,7 +256,7 @@ pub fn SettingsPage() -> impl IntoView {
                     view! {
                         <div class="user">
                             <div class="left">
-                                <img class="avatar" src=avatar loading="lazy" alt="" />
+                                <img class="avatar" src=avatar on:error=crate::util::avatar_error loading="lazy" alt="" />
                                 <div class="info">
                                     <div class="nickname">{nickname}</div>
                                     <div class="extra-info">

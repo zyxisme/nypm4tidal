@@ -12,6 +12,8 @@ var SHELL = [
   '/manifest.webmanifest',
   '/icons/logo.png',
   '/icons/favicon-32x32.png',
+  '/img/default-avatar.svg',
+  '/img/default-cover.svg',
 ];
 
 self.addEventListener('install', function (event) {

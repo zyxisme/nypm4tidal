@@ -197,7 +197,7 @@ pub fn LibraryPage() -> impl IntoView {
 
                 view! {
                     <h1>
-                        <img class="avatar" src=avatar loading="lazy" alt="" />
+                        <img class="avatar" src=avatar on:error=crate::util::avatar_error loading="lazy" alt="" />
                         {format!("{nickname}的音乐库")}
                     </h1>
 

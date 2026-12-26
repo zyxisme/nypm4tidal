@@ -518,6 +518,7 @@ fn TrackRow(
             </div>
             <img
                 src=move || cover.get()
+                on:error=crate::util::cover_error
                 loading="lazy"
                 class:hover=move || hover.get()
                 on:click=go_album

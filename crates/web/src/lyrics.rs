@@ -238,15 +238,6 @@ pub fn LyricsPage() -> impl IntoView {
                         track.cover_or_default(1024),
                     );
                     let cover = move || cover.get();
-                    let cover_shadow = {
-                        let cover = cover;
-                        move || {
-                            format!(
-                                "background-image:url('{}');",
-                                cover().replace('\'', "%27")
-                            )
-                        }
-                    };
                     let artist = track.artist_refs().first().cloned();
                     let album = track.album_ref().cloned();
                     let liked = Memo::new({
@@ -312,8 +303,8 @@ pub fn LyricsPage() -> impl IntoView {
                             </Show>
                             <div class="cover">
                                 <div class="cover-container">
-                                    <img src=cover.clone() loading="lazy" alt="" />
-                                    <div class="shadow" style=cover_shadow></div>
+                                    <img src=cover on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
+                                    <div class="shadow"></div>
                                 </div>
                             </div>
                             <div class="controls">
