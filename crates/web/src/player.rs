@@ -596,35 +596,32 @@ fn play_current_from_list(ctx: &AppCtx) {
         start_track(ctx, track, true);
         return;
     }
-    let ctx2 = ctx.clone();
+    play_queue_id(*ctx, id, false);
+}
+
+/// Resolve both inserted songs and the regular queue from the same offline records.
+fn play_queue_id(ctx: AppCtx, id: i64, inserted: bool) {
+    let generation = next_generation();
     spawn_local(async move {
-        // Songs that were downloaded carry their track record in IndexedDB,
-        // so the queue keeps advancing with no network at all.
-        if let Ok(Some(meta)) = cache::get_meta(id).await
-            && meta.track.id != 0
-        {
-            let still_same = {
-                let p = ctx2.player.get_untracked();
-                p.active_list().get(p.active_index()).copied() == Some(id)
-            };
-            if still_same {
-                start_track(&ctx2, meta.track, true);
-            }
+        let result = if let Ok(Some(meta)) = cache::get_meta(id).await {
+            Ok(vec![meta.track])
+        } else {
+            api::fetch_songs_detail(&[id]).await
+        };
+        if !is_current_generation(generation) {
             return;
         }
-        match api::fetch_songs_detail(&[id]).await {
-            Ok(mut tracks) if !tracks.is_empty() => {
-                let track = tracks.remove(0);
-                let still_same = {
-                    let p = ctx2.player.get_untracked();
-                    p.active_list().get(p.active_index()).copied() == Some(id)
-                };
-                if still_same {
-                    start_track(&ctx2, track, true);
-                }
-            }
-            Ok(_) => ctx2.toast("歌曲不存在"),
-            Err(e) => ctx2.toast(format!("获取歌曲详情失败：{e}")),
+        if !inserted
+            && !ctx
+                .player
+                .with_untracked(|p| p.active_list().get(p.active_index()) == Some(&id))
+        {
+            return;
+        }
+        match result {
+            Ok(mut tracks) if !tracks.is_empty() => start_track(&ctx, tracks.remove(0), true),
+            Ok(_) => ctx.toast("歌曲不存在"),
+            Err(e) => ctx.toast(format!("获取歌曲详情失败：{e}")),
         }
     });
 }
@@ -803,15 +800,7 @@ pub fn play_next(ctx: &AppCtx, user_initiated: bool) {
             }
         });
         if next_id != 0 {
-            let ctx2 = ctx.clone();
-            spawn_local(async move {
-                match api::fetch_songs_detail(&[next_id]).await {
-                    Ok(mut tracks) if !tracks.is_empty() => {
-                        start_track(&ctx2, tracks.remove(0), true);
-                    }
-                    _ => ctx2.toast("无法播放队列中的歌曲"),
-                }
-            });
+            play_queue_id(*ctx, next_id, true);
             return;
         }
     }
@@ -900,15 +889,7 @@ pub fn play_queued_track(ctx: &AppCtx, id: i64, index: usize, inserted: bool) {
             p.play_next_list.remove(index);
             p.is_personal_fm = false;
         });
-        let ctx2 = ctx.clone();
-        spawn_local(async move {
-            match api::fetch_songs_detail(&[id]).await {
-                Ok(mut tracks) if !tracks.is_empty() => {
-                    start_track(&ctx2, tracks.remove(0), true);
-                }
-                _ => ctx2.toast("无法播放队列中的歌曲"),
-            }
-        });
+        play_queue_id(*ctx, id, true);
     } else {
         if state.active_list().get(index) != Some(&id) {
             return;

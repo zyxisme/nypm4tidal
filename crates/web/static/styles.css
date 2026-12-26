@@ -2672,9 +2672,32 @@ nav .right-part .avatar:hover {
 }
 .downloads-page h1 {
   font-size: 42px;
+  margin: 0;
   color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.downloads-page .back-to-downloads {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
+  font-weight: 600;
+}
+.downloads-page .download-heading {
   display: flex;
   align-items: center;
+  gap: 24px;
+}
+.downloads-page .download-heading > .cover {
+  flex: 0 0 clamp(112px, 12vw, 160px);
+}
+.downloads-page .download-heading .byline {
+  font-size: 18px;
+  margin-top: 8px;
+  opacity: 0.68;
+}
+.downloads-page .download-heading .shadow {
+  opacity: 1;
 }
 .downloads-page .downloads-toolbar {
   margin: 24px 0 16px;
@@ -2700,12 +2723,12 @@ nav .right-part .avatar:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 24px;
+  gap: 16px;
+  margin: 24px 0;
 }
 .downloads-page .tabs {
   display: flex;
-  flex-wrap: wrap;
+  margin-right: auto;
   font-size: 18px;
   color: var(--color-text);
 }
@@ -2730,8 +2753,112 @@ nav .right-part .avatar:hover {
   opacity: 0.88;
   background-color: var(--color-secondary-bg);
 }
+.downloads-page .download-sort {
+  display: flex;
+  align-items: center;
+  background: var(--color-secondary-bg);
+  border-radius: 8px;
+  padding: 0 4px;
+}
+.downloads-page .download-sort select,
+.downloads-page .download-sort button {
+  border: none;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  height: 32px;
+  background: transparent;
+  padding: 0 8px;
+}
+.downloads-page .download-sort option {
+  color: var(--color-text);
+  background: var(--color-body-bg);
+}
+.downloads-page .download-sort button {
+  font-size: 18px;
+  border-left: 1px solid var(--color-secondary-bg-for-transparent);
+}
 .downloads-page .search-box .container {
-  width: 240px;
+  width: clamp(200px, 20vw, 256px);
+}
+.downloads-page button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.downloads-page .download-grid {
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  gap: 32px 24px;
+}
+.download-grid .item {
+  position: relative;
+}
+.download-grid .open-group {
+  display: block;
+  width: 100%;
+  text-align: inherit;
+  padding: 0;
+  font-size: 16px;
+  border-radius: 12px;
+}
+.downloads-page .cover,
+.downloads-page .cover-container,
+.download-grid .text {
+  display: block;
+}
+.download-grid .item:hover .shadow,
+.download-grid .item:focus-within .shadow {
+  opacity: 1;
+}
+.download-grid .group-play {
+  position: absolute;
+  z-index: 3;
+  width: 26%;
+  aspect-ratio: 1;
+  top: 0;
+  left: 50%;
+  margin-top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  color: white;
+  background: rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  transition: opacity 0.2s, background 0.2s;
+  padding: 0;
+}
+.download-grid .item:hover .group-play,
+.download-grid .item:focus-within .group-play {
+  opacity: 1;
+}
+.download-grid .group-play:hover {
+  background: var(--color-primary);
+}
+.download-grid .group-play .svg-icon {
+  width: 45%;
+  height: 45%;
+  margin-left: 6%;
+}
+.download-grid .item.selected img {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.download-grid .item input {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--color-primary);
+  z-index: 3;
+  pointer-events: none;
+}
+.track.downloads .track-number {
+  width: 42px;
+  margin-right: 16px;
+  opacity: 0.68;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 /* in-flight / failed tasks */
@@ -2906,8 +3033,12 @@ nav .right-part .avatar:hover {
 }
 
 @media (max-width: 1000px) {
-  .downloads-page .tabs-row {
-    flex-wrap: wrap;
+  .downloads-page .download-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 24px 18px;
+  }
+  .downloads-page .tabs .tab {
+    margin-right: 4px;
   }
   .track.downloads .album {
     display: none;

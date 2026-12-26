@@ -1,78 +1,20 @@
+mod catalog;
+
+use self::catalog::{Group, Song, SortKey, ViewMode};
 use crate::cache;
-use crate::components::{ArtistsInLine, Icon, PageLoading};
+use crate::components::{Icon, PageLoading};
 use crate::downloads;
 use crate::player;
 use crate::store::{AppCtx, MenuState, MenuTarget, TrackContext};
+use leptos::prelude::Track as _;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
-use leptos_router::hooks::use_navigate;
+use leptos_router::hooks::{use_navigate, use_query_map};
 use shared::Track;
+use std::collections::HashSet;
 use std::rc::Rc;
-
-/// Sort order of the download list.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SortKey {
-    /// Newest download first.
-    Date,
-    Title,
-    Artist,
-    Album,
-}
-
-impl SortKey {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Date => "下载时间",
-            Self::Title => "歌曲名",
-            Self::Artist => "歌手",
-            Self::Album => "专辑",
-        }
-    }
-    const ALL: [SortKey; 4] = [
-        SortKey::Date,
-        SortKey::Title,
-        SortKey::Artist,
-        SortKey::Album,
-    ];
-}
-
-fn sort_meta(list: &mut [cache::SongMeta], key: SortKey, ascending: bool) {
-    // Compare case-insensitively so `a` and `A` sort next to each other.
-    let fold = |s: &str| s.to_lowercase();
-    match key {
-        SortKey::Date => list.sort_by_key(|m| m.downloaded_at),
-        SortKey::Title => list.sort_by(|a, b| fold(&a.name).cmp(&fold(&b.name))),
-        SortKey::Artist => list.sort_by(|a, b| fold(&a.artists).cmp(&fold(&b.artists))),
-        SortKey::Album => list.sort_by(|a, b| fold(&a.album).cmp(&fold(&b.album))),
-    }
-    if !ascending {
-        list.reverse();
-    }
-}
-
-/// Apply sort and keyword filter to the download records.
-fn apply_view(
-    list: Vec<cache::SongMeta>,
-    key: SortKey,
-    ascending: bool,
-    query: &str,
-) -> Vec<cache::SongMeta> {
-    let query = query.trim().to_lowercase();
-    let mut list: Vec<cache::SongMeta> = if query.is_empty() {
-        list
-    } else {
-        list.into_iter()
-            .filter(|m| {
-                m.name.to_lowercase().contains(&query)
-                    || m.artists.to_lowercase().contains(&query)
-                    || m.album.to_lowercase().contains(&query)
-            })
-            .collect()
-    };
-    sort_meta(&mut list, key, ascending);
-    list
-}
+use std::sync::Arc;
 
 fn source() -> crate::store::PlaylistSource {
     crate::store::PlaylistSource {
@@ -147,77 +89,254 @@ fn TasksSection(ctx: AppCtx) -> impl IntoView {
     }
 }
 
+// ---------- downloaded albums and artists ----------
+
+#[derive(Clone, Copy)]
+struct Selection {
+    active: RwSignal<bool>,
+    ids: RwSignal<HashSet<i64>>,
+}
+
+impl Selection {
+    fn toggle(self, ids: &[i64]) {
+        self.ids.update(|selected| {
+            if ids.iter().all(|id| selected.contains(id)) {
+                for id in ids {
+                    selected.remove(id);
+                }
+            } else {
+                selected.extend(ids);
+            }
+        });
+    }
+}
+
+fn play_songs(ctx: &AppCtx, songs: &[Song]) {
+    player::play_tracks(
+        ctx,
+        songs.iter().map(|s| s.track.clone()).collect(),
+        0,
+        source(),
+    );
+}
+
+#[component]
+fn GroupArtwork(group: Group, artist: bool) -> impl IntoView {
+    let id = group.key.parse().unwrap_or(0);
+    let mut image = group.image;
+    let (src, on_error) = if artist {
+        if image.is_empty() {
+            image = shared::DEFAULT_AVATAR.to_string();
+        }
+        (
+            downloads::local_artist_image_source(id, image),
+            crate::util::avatar_error as fn(_),
+        )
+    } else {
+        if image.is_empty() {
+            image = shared::DEFAULT_COVER.to_string();
+        }
+        (
+            downloads::local_cover_source(id, image),
+            crate::util::cover_error as fn(_),
+        )
+    };
+    view! {
+        <span class="cover" class:artist=artist>
+            <span class="cover-container">
+                <span class="cover-shade"></span>
+                <img src=move || src.get() on:error=on_error on:load=crate::util::sync_cover_shadow loading="lazy" alt="" />
+                <span class="shadow"></span>
+            </span>
+        </span>
+    }
+}
+
+#[component]
+fn GroupCard(ctx: AppCtx, group: Group, mode: ViewMode, selection: Selection) -> impl IntoView {
+    let artist = mode == ViewMode::Artists;
+    let navigate = use_navigate();
+    let path = mode.group_path(&group.key);
+    let ids: Vec<_> = group.songs.iter().map(|s| s.id).collect();
+    let count = ids.len();
+    let picked = Memo::new({
+        let ids = ids.clone();
+        move |_| {
+            selection
+                .ids
+                .with(|set| ids.iter().filter(|id| set.contains(id)).count())
+        }
+    });
+    let open = move |_| {
+        if selection.active.get_untracked() {
+            selection.toggle(&ids);
+        } else {
+            navigate(&path, Default::default());
+        }
+    };
+    let summary = group.summary();
+    let play_label = format!("播放{}", group.name);
+    let title = group.name.clone();
+    let name = group.name.clone();
+    let byline = group.artist.clone();
+    let songs = group.songs.clone();
+    view! {
+        <div class="item" class:artist=artist class:selected=move || picked.get() == count>
+            <button class="open-group" on:click=open title=title
+                aria-pressed=move || selection.active.get().then(|| if picked.get() == count { "true" } else if picked.get() == 0 { "false" } else { "mixed" })>
+                <GroupArtwork group artist />
+                <span class="text">
+                    <span class="title">{name}</span>
+                    {(!byline.is_empty()).then(|| view! { <span class="info">{byline}</span> })}
+                    <span class="info">{summary}</span>
+                </span>
+            </button>
+            <Show when=move || selection.active.get()>
+                <input type="checkbox" tabindex="-1" aria-hidden="true"
+                    prop:checked=move || picked.get() == count
+                    prop:indeterminate=move || (1..count).contains(&picked.get()) />
+            </Show>
+            <button class="group-play" title=play_label.clone() aria-label=play_label
+                hidden=move || selection.active.get()
+                on:click=move |_| play_songs(&ctx, &songs)>
+                <Icon name="play" />
+            </button>
+        </div>
+    }
+}
+
 // ---------- page ----------
 
-/// Songs downloaded to the browser (IndexedDB). Reads only local data, so it
-/// keeps working with no network at all.
 #[component]
 pub fn DownloadsPage() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
-    let items = RwSignal::new(Vec::<cache::SongMeta>::new());
+    let items = RwSignal::new(Vec::<Song>::new());
     let loaded = RwSignal::new(false);
-    let usage = RwSignal::new(0u64);
+    let params = use_query_map();
+    let mode = Memo::new(move |_| match params.get().get("view").as_deref() {
+        Some("songs") => ViewMode::Songs,
+        Some("artists") => ViewMode::Artists,
+        _ => ViewMode::Albums,
+    });
+    let group_key = Memo::new(move |_| params.get().get("group"));
     let sort_key = RwSignal::new(SortKey::Date);
     let ascending = RwSignal::new(false);
     let query = RwSignal::new(String::new());
     let search_focus = RwSignal::new(false);
-    // Song ids ticked in multi-select mode.
-    let selected = RwSignal::new(Vec::<i64>::new());
     let selecting = RwSignal::new(false);
+    let selected = RwSignal::new(HashSet::<i64>::new());
+    let selection = Selection {
+        active: selecting,
+        ids: selected,
+    };
 
-    // Re-read whenever the download index changes.
-    Effect::new({
-        let ctx = ctx.clone();
-        move |_| {
-            ctx.downloaded_ids.get();
-            spawn_local(async move {
-                if let Ok(list) = cache::list_downloads().await {
-                    items.set(list);
-                }
-                if let Ok(bytes) = cache::storage_usage().await {
-                    usage.set(bytes);
-                }
-                loaded.set(true);
-            });
+    Effect::new(move |_| {
+        let current = mode.get();
+        group_key.get();
+        selecting.set(false);
+        selected.write().clear();
+        if !current.sort_keys().contains(&sort_key.get_untracked()) {
+            sort_key.set(SortKey::Date);
+            ascending.set(false);
+        }
+        if let Some(main) = document().get_element_by_id("main") {
+            main.set_scroll_top(0);
         }
     });
 
-    // What the table shows: filtered + sorted view of the records.
-    let visible =
-        Memo::new(move |_| apply_view(items.get(), sort_key.get(), ascending.get(), &query.get()));
-    let total_size =
-        Memo::new(move |_| cache::human_bytes(items.with(|l| l.iter().map(|m| m.size).sum())));
+    // Only read metadata, never scan the audio files to build the grid.
+    Effect::new(move |_| {
+        ctx.downloaded_ids.track();
+        spawn_local(async move {
+            if let Ok(list) = cache::list_downloads().await {
+                let ids: HashSet<_> = list.iter().map(|m| m.id).collect();
+                selected.update(|set| set.retain(|id| ids.contains(id)));
+                items.set(list.into_iter().map(Arc::new).collect());
+            }
+            loaded.set(true);
+        });
+    });
 
-    let toggle_sort = move |key: SortKey| {
-        if sort_key.get_untracked() == key {
-            ascending.update(|a| *a = !*a);
+    let groups = Memo::new(move |_| items.with(|list| catalog::groups_for(list, mode.get())));
+    let detail = Memo::new(move |_| {
+        let key = group_key.get()?;
+        groups.with(|list| list.iter().find(|g| g.key == key).cloned())
+    });
+    // A deleted album or artist should not reopen when new songs arrive.
+    let navigate = use_navigate();
+    Effect::new(move |_| {
+        if loaded.get() && group_key.with(Option::is_some) && detail.with(Option::is_none) {
+            navigate(
+                mode.get().path(),
+                leptos_router::NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
+        }
+    });
+    let cards = Memo::new(move |_| {
+        groups.with(|list| {
+            catalog::filter_groups(
+                list,
+                mode.get(),
+                &query.get(),
+                sort_key.get(),
+                ascending.get(),
+            )
+        })
+    });
+    // A card always acts on its full set of downloads, even when a song
+    // title matched the search. The song view filters individual tracks.
+    let visible = Memo::new(move |_| {
+        if let Some(group) = detail.get() {
+            group.songs
+        } else if mode.get() == ViewMode::Songs {
+            items.with(|list| {
+                catalog::filter_songs(list, &query.get(), sort_key.get(), ascending.get())
+            })
         } else {
+            cards.with(|list| catalog::unique_songs(list))
+        }
+    });
+    let summary = move || {
+        if let Some(group) = detail.get() {
+            return group.summary();
+        }
+        let count = match mode.get() {
+            ViewMode::Albums => format!("{} 张专辑 · ", cards.with(Vec::len)),
+            ViewMode::Artists => format!("{} 位艺人 · ", cards.with(Vec::len)),
+            ViewMode::Songs => String::new(),
+        };
+        let bytes = visible.with(|songs| songs.iter().map(|s| s.size).sum());
+        format!(
+            "{count}{} 首 · {}",
+            visible.with(Vec::len),
+            cache::human_bytes(bytes)
+        )
+    };
+    let change_sort = move |ev| {
+        let value = event_target_value(&ev);
+        if let Some(&key) = mode
+            .get_untracked()
+            .sort_keys()
+            .iter()
+            .find(|k| k.label() == value)
+        {
             sort_key.set(key);
-            // Names read naturally A→Z on the first click; time reads
-            // naturally newest-first.
-            ascending.set(key != SortKey::Date);
+            ascending.set(!matches!(key, SortKey::Date | SortKey::Size));
         }
     };
-
     let toggle_selecting = move |_| {
         selecting.update(|s| *s = !*s);
-        selected.set(Vec::new());
-    };
-    let toggle_selected = move |id: i64| {
-        selected.update(|list| match list.iter().position(|x| *x == id) {
-            Some(i) => {
-                list.remove(i);
-            }
-            None => list.push(id),
-        });
+        selected.write().clear();
     };
     let select_all_visible = move |_| {
-        let ids: Vec<i64> = visible.with(|l| l.iter().map(|m| m.id).collect());
-        let all = selected.with(|s| ids.iter().all(|id| s.contains(id)));
-        selected.set(if all { Vec::new() } else { ids });
+        let ids: Vec<_> = visible.with_untracked(|l| l.iter().map(|m| m.id).collect());
+        selection.toggle(&ids);
     };
     let remove_selected = move |_| {
-        let ids = selected.get_untracked();
+        let ids: Vec<_> = selected.with_untracked(|s| s.iter().copied().collect());
         if ids.is_empty() {
             return;
         }
@@ -229,7 +348,7 @@ pub fn DownloadsPage() -> impl IntoView {
             .unwrap_or(false);
         if confirmed {
             downloads::remove_downloads(&ctx, ids);
-            selected.set(Vec::new());
+            selected.write().clear();
         }
     };
     let add_selected_to_queue = move |_| {
@@ -246,35 +365,52 @@ pub fn DownloadsPage() -> impl IntoView {
         ctx.player
             .update(|p| p.play_next_list.extend(ids.iter().copied()));
         ctx.toast(format!("已添加 {} 首到队列", ids.len()));
-        selected.set(Vec::new());
+        selected.write().clear();
     };
-    let selected_count = Memo::new(move |_| selected.with(Vec::len));
+    let selected_count = Memo::new(move |_| selected.with(HashSet::len));
     let all_visible_selected = Memo::new(move |_| {
-        let ids: Vec<i64> = visible.with(|l| l.iter().map(|m| m.id).collect());
-        !ids.is_empty() && selected.with(|s| ids.iter().all(|id| s.contains(id)))
+        selected_count.get() != 0 && selected_count.get() == visible.with(Vec::len)
     });
-
-    let play_all = move |_| {
-        let tracks: Vec<Track> = visible.with(|l| l.iter().map(|m| m.track.clone()).collect());
-        if tracks.is_empty() {
-            return;
+    let play_all = move |_| visible.with_untracked(|songs| play_songs(&ctx, songs));
+    let remove_album = move |_| {
+        if let Some(group) = detail.get_untracked() {
+            let message = format!(
+                "确定要删除《{}》中已下载的 {} 首歌曲吗？",
+                group.name,
+                group.songs.len()
+            );
+            if window().confirm_with_message(&message).unwrap_or(false) {
+                downloads::remove_downloads(&ctx, group.songs.iter().map(|s| s.id).collect());
+            }
         }
-        player::play_tracks(&ctx, tracks, 0, source());
     };
-    let toggle_selected_cb = Callback::new(move |id: i64| toggle_selected(id));
-    let search_input = move |ev| query.set(event_target_value(&ev));
+    let search_input = move |ev| {
+        selected.write().clear();
+        query.set(event_target_value(&ev));
+    };
 
     view! {
         <div class="downloads-page">
-            <h1>"已下载"</h1>
+            {move || if let Some(group) = detail.get() {
+                let artist = mode.get() == ViewMode::Artists;
+                view! {
+                    <A href=mode.get().path() attr:class="back-to-downloads">
+                        <Icon name="arrow-left" />{format!("返回{}", mode.get().label())}
+                    </A>
+                    <div class="download-heading">
+                        <GroupArtwork group=group.clone() artist />
+                        <div>
+                            <h1>{group.name}</h1>
+                            {(!group.artist.is_empty()).then(|| view! { <div class="byline">{group.artist}</div> })}
+                        </div>
+                    </div>
+                }.into_any()
+            } else {
+                view! { <h1>"已下载"</h1> }.into_any()
+            }}
             <div class="downloads-toolbar">
-                <span class="summary">
-                    {move || format!(
-                        "{} 首 · {} · 占用 {}",
-                        items.with(Vec::len),
-                        total_size.get(),
-                        cache::human_bytes(usage.get()),
-                    )}
+                <span class="summary" title="音频文件大小，不含封面和歌词">
+                    {summary}
                 </span>
                 <span class="buttons">
                     <button
@@ -284,9 +420,15 @@ pub fn DownloadsPage() -> impl IntoView {
                     >
                         <Icon name="play" />"播放全部"
                     </button>
-                    <button class="button-two-tone grey" on:click=toggle_selecting>
+                    <button class="button-two-tone grey" on:click=toggle_selecting
+                        disabled=move || !selecting.get() && visible.with(Vec::is_empty)>
                         {move || if selecting.get() { "完成" } else { "多选" }}
                     </button>
+                    <Show when=move || mode.get() == ViewMode::Albums && detail.with(Option::is_some) && !selecting.get()>
+                        <button class="button-two-tone grey remove-album" on:click=remove_album>
+                            "删除专辑下载"
+                        </button>
+                    </Show>
                 </span>
             </div>
 
@@ -314,42 +456,51 @@ pub fn DownloadsPage() -> impl IntoView {
                 </div>
             </Show>
 
-            <div class="tabs-row">
-                <div class="tabs">
-                    {SortKey::ALL.into_iter().map(|key| {
-                        let active = move || sort_key.get() == key;
-                        let arrow = move || {
-                            if sort_key.get() != key {
-                                ""
-                            } else if ascending.get() {
-                                " ↑"
-                            } else {
-                                " ↓"
+            <Show when=move || detail.with(Option::is_none)>
+                <div class="tabs-row">
+                    <div class="tabs" role="group" aria-label="查看已下载">
+                        {ViewMode::ALL.into_iter().map(|tab| {
+                            let navigate = use_navigate();
+                            let active = move || mode.get() == tab;
+                            view! {
+                                <button class="tab" class:active=active aria-pressed=active
+                                    on:click=move |_| navigate(tab.path(), Default::default())>
+                                    {tab.label()}
+                                </button>
                             }
-                        };
-                        view! {
-                            <button class="tab" class:active=active on:click=move |_| toggle_sort(key)>
-                                {key.label()}{arrow}
-                            </button>
-                        }
-                    }).collect_view()}
-                </div>
-                <div class="search-box">
-                    <div class="container" class:active=move || search_focus.get()>
-                        <Icon name="search" />
-                        <div class="input">
-                            <input
-                                type="search"
-                                placeholder=move || if search_focus.get() { "" } else { "搜索已下载的歌曲" }
-                                prop:value=query
-                                on:input=search_input
-                                on:focus=move |_| search_focus.set(true)
-                                on:blur=move |_| search_focus.set(false)
-                            />
+                        }).collect_view()}
+                    </div>
+                    <div class="download-sort">
+                        <select aria-label="排序方式" on:change=change_sort>
+                            {move || mode.get().sort_keys().iter().copied().map(|key| {
+                                view! {
+                                    <option value=key.label() prop:selected=move || sort_key.get() == key>
+                                        {key.label()}
+                                    </option>
+                                }
+                            }).collect_view()}
+                        </select>
+                        <button title=move || if ascending.get() { "切换为降序" } else { "切换为升序" }
+                            on:click=move |_| ascending.update(|a| *a = !*a)>
+                            {move || if ascending.get() { "↑" } else { "↓" }}
+                        </button>
+                    </div>
+                    <div class="search-box">
+                        <div class="container" class:active=move || search_focus.get()>
+                            <Icon name="search" />
+                            <div class="input">
+                                <input type="search" aria-label="搜索已下载"
+                                    placeholder="搜索专辑、单曲或艺人"
+                                    prop:value=query
+                                    on:input=search_input
+                                    on:focus=move |_| search_focus.set(true)
+                                    on:blur=move |_| search_focus.set(false)
+                                />
+                            </div>
                         </div>
                     </div>
                 </div>
-            </div>
+            </Show>
 
             <Show when=move || !loaded.get()>
                 <PageLoading />
@@ -361,36 +512,40 @@ pub fn DownloadsPage() -> impl IntoView {
                 </div>
             </Show>
             <Show when=move || loaded.get() && visible.with(Vec::is_empty) && !query.with(|q| q.trim().is_empty())>
-                <div class="empty-view">"没有找到匹配的歌曲"</div>
+                <div class="empty-view">"没有找到匹配的下载"</div>
             </Show>
 
-            <div class="track-list">
-                <div class="downloads-list" class:selecting=move || selecting.get()>
-                    {move || {
-                        // One shared queue for every row: each row plays the
-                        // whole visible list starting at its own index.
-                        let queue: Rc<Vec<Track>> = Rc::new(visible.with(|l| l.iter().map(|m| m.track.clone()).collect()));
-                        visible
-                            .get()
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, meta)| {
-                                view! {
-                                    <TrackRow
-                                        ctx
-                                        meta
-                                        index
-                                        queue=queue.clone()
-                                        selecting
-                                        selected
-                                        toggle=toggle_selected_cb
-                                    />
-                                }
-                            })
-                            .collect_view()
-                    }}
-                </div>
-            </div>
+            {move || {
+                let mode = mode.get();
+                if mode != ViewMode::Songs && detail.with(Option::is_none) {
+                    view! {
+                        <div class="cover-row download-grid">
+                            {cards.get().into_iter().map(|group| view! {
+                                <GroupCard ctx group mode selection />
+                            }).collect_view()}
+                        </div>
+                    }.into_any()
+                } else {
+                    let songs = visible.get();
+                    let queue: Rc<Vec<Track>> = Rc::new(songs.iter().map(|m| m.track.clone()).collect());
+                    let multi_disc = songs.iter().any(|s| s.track.disc() > 1);
+                    view! {
+                        <div class="track-list">
+                            <div class="downloads-list" class:selecting=move || selecting.get()>
+                                {songs.into_iter().enumerate().map(|(index, meta)| {
+                                    let number = (mode == ViewMode::Albums).then(|| {
+                                        let n = meta.track.track_number.unwrap_or(0);
+                                        if n <= 0 { "–".to_string() }
+                                        else if multi_disc { format!("{}-{n:02}", meta.track.disc()) }
+                                        else { n.to_string() }
+                                    });
+                                    view! { <TrackRow ctx meta index queue=queue.clone() selection number /> }
+                                }).collect_view()}
+                            </div>
+                        </div>
+                    }.into_any()
+                }
+            }}
         </div>
     }
 }
@@ -402,13 +557,16 @@ pub fn DownloadsPage() -> impl IntoView {
 #[component]
 fn TrackRow(
     ctx: AppCtx,
-    meta: cache::SongMeta,
+    meta: Song,
     index: usize,
     queue: Rc<Vec<Track>>,
-    selecting: RwSignal<bool>,
-    selected: RwSignal<Vec<i64>>,
-    toggle: Callback<i64, ()>,
+    selection: Selection,
+    number: Option<String>,
 ) -> impl IntoView {
+    let Selection {
+        active: selecting,
+        ids: selected,
+    } = selection;
     let id = meta.id;
     let track = meta.track.clone();
     let name = if track.name.is_empty() {
@@ -416,8 +574,19 @@ fn TrackRow(
     } else {
         track.name.clone()
     };
-    let artists = track.artist_refs().to_vec();
-    let album_id = meta.album_id;
+    let artists = track
+        .artist_refs()
+        .iter()
+        .enumerate()
+        .map(|(i, artist)| {
+            let key = catalog::group_key(artist.id, &artist.name);
+            let name = artist.name.clone();
+            view! {
+                {(i != 0).then_some(" / ")}
+                <A href=ViewMode::Artists.group_path(&key)>{name}</A>
+            }
+        })
+        .collect_view();
     let album = meta.album.clone();
     let duration = meta.duration_human();
     let quality = meta.quality_label();
@@ -426,14 +595,14 @@ fn TrackRow(
     let downloaded_at = meta.downloaded_at_human();
     let meta_title = format!("{quality} · {format} · {size} · {downloaded_at}");
     let meta_inline = format!(" · {quality} · {size} · {downloaded_at}");
-    let cover = downloads::local_cover_source(album_id, track.cover_or_default(224));
 
-    let current_id =
-        Memo::new(move |_| ctx.player.get().current.as_ref().map(|t| t.id).unwrap_or(0));
-    let is_playing = move || current_id.get() == id;
+    let is_playing = Memo::new(move |_| {
+        ctx.player
+            .with(|p| p.current.as_ref().is_some_and(|t| t.id == id))
+    });
     let is_selected = Memo::new(move |_| selected.with(|s| s.contains(&id)));
     let likes = ctx.liked;
-    let is_liked = Memo::new(move |_| likes.get().song_ids.contains(&id));
+    let is_liked = Memo::new(move |_| likes.with(|l| l.song_ids.contains(&id)));
     let hover = RwSignal::new(false);
 
     let play = Rc::new({
@@ -461,16 +630,8 @@ fn TrackRow(
             }));
         }
     });
-    let navigate = use_navigate();
-    let go_album = {
-        let navigate = navigate.clone();
-        move |ev: web_sys::MouseEvent| {
-            ev.stop_propagation();
-            if album_id != 0 {
-                navigate(&format!("/album/{album_id}"), Default::default());
-            }
-        }
-    };
+    let album_path = ViewMode::Albums.group_path(&catalog::album_key(&meta));
+    let album_detail = number.is_some();
     let ctx_like = ctx;
     let like_click = {
         let ctx_like = ctx_like;
@@ -513,34 +674,35 @@ fn TrackRow(
                     type="checkbox"
                     prop:checked=is_selected
                     on:click=move |ev| ev.stop_propagation()
-                    on:change=move |_| toggle.run(id)
+                    on:change=move |_| selection.toggle(&[id])
                 />
             </div>
-            <img
-                src=move || cover.get()
-                on:error=crate::util::cover_error
-                loading="lazy"
-                class:hover=move || hover.get()
-                on:click=go_album
-                alt=""
-            />
+            {if let Some(number) = number {
+                view! { <span class="track-number">{number}</span> }.into_any()
+            } else {
+                let cover = downloads::local_cover_source(meta.album_id, track.cover_or_default(224));
+                view! {
+                    <A href=album_path.clone()>
+                        <img src=move || cover.get() on:error=crate::util::cover_error loading="lazy"
+                            class:hover=move || hover.get() alt="" />
+                    </A>
+                }.into_any()
+            }}
             <div class="title-and-artist">
                 <div class="container">
                     <div class="title">{name}</div>
                     <div class="artist" title=meta_title.clone()>
-                        <ArtistsInLine artists />
+                        {artists}
                         <span class="download-meta">{meta_inline.clone()}</span>
                     </div>
                 </div>
                 <div></div>
             </div>
-            <div class="album">
-                {if album_id != 0 {
-                    view! { <A href=format!("/album/{album_id}")>{album}</A> }.into_any()
-                } else {
-                    view! { {album} }.into_any()
-                }}
-            </div>
+            {(!album_detail).then(|| view! {
+                <div class="album">
+                    <A href=album_path>{album}</A>
+                </div>
+            })}
             <div class="actions">
                 <button
                     title=move || if is_liked.get() { "取消喜欢" } else { "喜欢" }

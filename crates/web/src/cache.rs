@@ -445,7 +445,11 @@ pub async fn put_cover(album_id: i64, bytes: &[u8]) -> Result<(), String> {
 
 pub async fn get_meta(id: i64) -> Result<Option<SongMeta>, String> {
     let db = open_db().await?;
-    get_json_in(&db, STORE_META, &id.to_string()).await
+    let mut meta = get_json_in(&db, STORE_META, &id.to_string()).await?;
+    if let Some(song) = &mut meta {
+        normalize_meta(song);
+    }
+    Ok(meta)
 }
 
 pub async fn put_meta(meta: &SongMeta) -> Result<(), String> {
@@ -479,11 +483,44 @@ pub async fn list_downloads() -> Result<Vec<SongMeta>, String> {
 
 /// Fill in what a record may not have stored, in memory only.
 fn normalize_meta(meta: &mut SongMeta) {
+    // Early records predate the nested track. Rebuild it for the local
+    // library and the player without replacing the user's stored metadata.
+    if meta.track.id == 0 {
+        meta.track.id = meta.id;
+    }
+    if meta.track.name.is_empty() {
+        meta.track.name.clone_from(&meta.name);
+    }
+    if meta.track.artists.is_empty() && !meta.artists.trim().is_empty() {
+        meta.track.artists = meta
+            .artists
+            .split(" / ")
+            .enumerate()
+            .map(|(i, name)| shared::Artist {
+                id: meta.artist_ids.get(i).copied().unwrap_or_default(),
+                name: name.to_string(),
+                ..Default::default()
+            })
+            .collect();
+    }
     if meta.artist_ids.is_empty() {
         meta.artist_ids = meta.track.artist_ids();
     }
     if meta.album_id == 0 {
         meta.album_id = meta.track.album_id();
+        if meta.album_id == 0
+            && let Some(album) = &meta.album_info
+        {
+            meta.album_id = album.id;
+        }
+    }
+    if meta.track.album.is_none() && (meta.album_id != 0 || !meta.album.is_empty()) {
+        meta.track.album = Some(shared::AlbumRef {
+            id: meta.album_id,
+            name: meta.album.clone(),
+            cover: meta.album_info.as_ref().and_then(|a| a.cover.clone()),
+            ..Default::default()
+        });
     }
 }
 

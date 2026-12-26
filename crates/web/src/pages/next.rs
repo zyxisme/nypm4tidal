@@ -29,7 +29,7 @@ pub fn NextPage() -> impl IntoView {
     Effect::new(move |_| {
         let wanted = all_ids.get();
         let known = cache.get_untracked();
-        let missing: Vec<i64> = wanted
+        let mut missing: Vec<i64> = wanted
             .iter()
             .copied()
             .filter(|id| !known.iter().any(|t| t.id == *id))
@@ -37,17 +37,33 @@ pub fn NextPage() -> impl IntoView {
         if missing.is_empty() {
             return;
         }
+        let has_local = ctx
+            .downloaded_ids
+            .with(|ids| missing.iter().any(|id| ids.binary_search(id).is_ok()));
         spawn_local(async move {
-            if let Ok(mut tracks) = crate::api::fetch_songs_detail(&missing).await {
-                if !tracks.is_empty() {
-                    cache.update(|all| {
-                        for track in tracks.drain(..) {
-                            if !all.iter().any(|t| t.id == track.id) {
-                                all.push(track);
-                            }
+            let remember = move |tracks: Vec<Track>| {
+                cache.update(|all| {
+                    for track in tracks {
+                        if !all.iter().any(|t| t.id == track.id) {
+                            all.push(track);
                         }
-                    });
-                }
+                    }
+                });
+            };
+            if has_local && let Ok(downloads) = crate::cache::list_downloads().await {
+                let local: std::collections::HashMap<_, _> =
+                    downloads.into_iter().map(|m| (m.id, m.track)).collect();
+                let tracks = missing
+                    .iter()
+                    .filter_map(|id| local.get(id).cloned())
+                    .collect();
+                missing.retain(|id| !local.contains_key(id));
+                remember(tracks);
+            }
+            if !missing.is_empty()
+                && let Ok(tracks) = crate::api::fetch_songs_detail(&missing).await
+            {
+                remember(tracks);
             }
         });
     });

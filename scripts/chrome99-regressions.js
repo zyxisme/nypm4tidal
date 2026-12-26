@@ -94,14 +94,169 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await context();
   await evaluate(action('下载') + '.click()');
   await wait("!!document.querySelector('.player [title^=\"已下载\"]')", 'local test audio saved in IndexedDB');
+  await evaluate('(' + seedDownloads.toString() + ')()');
   await goto('/downloads?case=offline', 850);
-  await wait("!!document.querySelector('.downloads-page .downloads-toolbar .blue')", 'download page ready');
+  await wait("document.querySelectorAll('.downloads-page .cover-row .item').length === 3", 'downloads open as albums, keeping same-title releases separate');
   await send('Network.enable');
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
-  await evaluate("document.querySelector('.downloads-page .downloads-toolbar .blue').click()");
+  await checkDownloads({ send, evaluate, wait, expect });
   await wait("document.querySelector('.player .play use')?.getAttribute('href')?.includes('pause')", 'offline playback starts from IndexedDB');
   expect(await evaluate('!playbackRequests'), 'offline playback uses no playback API');
 };
+
+// Reuse the silent file saved by the download test, in this temporary profile only.
+async function seedDownloads() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#3657b7';
+  context.fillRect(0, 0, 64, 64);
+  const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg'));
+  const artwork = new Uint8Array(await jpeg.arrayBuffer());
+  const db = await new Promise((resolve, reject) => {
+    const open = indexedDB.open('nypm4tidal');
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  const main = { id: 1, name: 'North' }, guest = { id: 2, name: 'South' };
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(['meta', 'audio', 'covers', 'images'], 'readwrite');
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error);
+    const audio = tx.objectStore('audio');
+    tx.objectStore('covers').put(artwork, '71');
+    tx.objectStore('images').put(artwork, 'artist:2');
+    const source = audio.get('7');
+    source.onsuccess = () => {
+      const add = (id, albumId, volumeNumber, trackNumber, artists) => {
+        const album = { id: albumId, title: albumId ? 'Seasons' : 'Archive' };
+        const track = { id, title: 'Song ' + id, duration: 10, artists, album, volumeNumber, trackNumber };
+        const meta = { id, name: track.title, artists: artists.map(a => a.name).join(' / '),
+          album: album.title, album_id: albumId, size: source.result.length, quality: 'AAC',
+          format: 'M4A', downloaded_at: 1000 + id, track,
+          album_info: albumId === 71 ? { ...album, artists: [main], numberOfTracks: 6 } : null };
+        tx.objectStore('meta').put(JSON.stringify(meta), String(id));
+        audio.put(source.result, String(id));
+      };
+      add(7, 71, 2, 1, [main]);
+      add(10, 71, 1, 2, [main, guest]);
+      add(8, 71, 1, 1, [main]);
+      add(9, 72, 1, 1, [guest]);
+      const legacy = { id: 6, name: 'Archive Song', artists: 'Past & Present', album: 'Archive',
+        album_id: 0, size: source.result.length, quality: 'AAC', format: 'M4A', downloaded_at: 1006 };
+      tx.objectStore('meta').put(JSON.stringify(legacy), '6');
+      audio.put(source.result, '6');
+    };
+  });
+  db.close();
+}
+
+async function checkDownloads({ send, evaluate, wait, expect }) {
+  const page = "document.querySelector('.downloads-page')";
+  const cards = page + ".querySelectorAll('.cover-row .item')";
+  const rows = page + ".querySelectorAll('.track.downloads .title')";
+  const player = "JSON.parse(localStorage.getItem('nypm4tidal.player'))";
+  const click = selector => evaluate(page + ".querySelector('" + selector + "').click()");
+  const tab = index => evaluate(page + ".querySelectorAll('.tab')[" + index + "].click()");
+  const search = value => evaluate(`(() => {
+    const input = ${page}.querySelector('input[type=search]');
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  expect(await evaluate(cards + "[0].textContent.includes('3 / 6 首')"), 'partial album reports its downloaded count');
+  await wait(cards + "[0].querySelector('img').naturalWidth === 64", 'album cover loads from the local database');
+  await send('Emulation.setDeviceMetricsOverride', { width: 768, height: 720, deviceScaleFactor: 1, mobile: false });
+  expect(await evaluate(`(() => {
+    const page = ${page}, bounds = page.getBoundingClientRect();
+    return [...page.querySelectorAll('.tabs-row > *, .open-group')].every(e => {
+      const r = e.getBoundingClientRect();
+      return r.right <= bounds.right + 1 && r.left >= bounds.left - 1 && e.scrollWidth <= e.clientWidth + 1;
+    });
+  })()`), 'download controls and covers fit a narrow window');
+  await send('Emulation.clearDeviceMetricsOverride');
+  await click('.download-sort button');
+  await wait(cards + "[0].textContent.includes('Archive')", 'reversing album order puts the oldest first');
+  await click('.download-sort button');
+  await search('song 10');
+  await wait(cards + ".length === 1 && " + cards + "[0].textContent.includes('3 / 6 首')", 'track search finds the whole downloaded album');
+  await search('');
+  await click('.downloads-toolbar .grey');
+  await click('.cover-row .item button');
+  await wait(page + ".querySelector('.count')?.textContent.includes('3 首')", 'selecting an album selects its local songs');
+  await click('.downloads-batch .buttons button');
+  await wait(player + ".play_next_list.join(',') === '8,10,7'", 'album is queued in disc and track order');
+  await click('.downloads-toolbar .grey');
+  await click('.cover-row .item button');
+  await wait("Array.from(" + rows + ", e => e.textContent).join(',') === 'Song 8,Song 10,Song 7'", 'album detail contains only offline tracks in disc order');
+  await click('.downloads-toolbar .blue');
+  await wait(player + ".list.join(',') === '8,10,7'", 'play album uses only its downloads');
+  await evaluate('history.back()');
+  await wait(cards + '.length === 3', 'browser back returns to the album grid');
+  await tab(1);
+  await wait(rows + '.length === 5', 'song view keeps every individual download');
+  await evaluate(`(() => {
+    const sort = ${page}.querySelector('select');
+    sort.value = '歌曲名';
+    sort.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await wait(rows + "[0].textContent === 'Archive Song'", 'sorting by song name includes legacy downloads');
+  await click('.track.downloads .album a');
+  await wait(rows + ".length === 1 && " + rows + "[0].textContent === 'Archive Song'", 'album link opens an offline record without an album ID');
+  await click('.track.downloads .artist a');
+  await wait(page + ".querySelector('h1').textContent === 'Past & Present'", 'artist names with special characters link to local credits');
+  await evaluate('history.go(-2)');
+  await wait(rows + '.length === 5', 'history restores the song list');
+  await search('song 9');
+  await wait(rows + ".length === 1 && " + rows + "[0].textContent === 'Song 9'", 'song search narrows the list');
+  await search('');
+  await tab(2);
+  await wait(cards + '.length === 3', 'artist view includes each collaborator and legacy credits');
+  await wait("Array.from(" + cards + ").some(e => e.querySelector('img').naturalWidth === 64)", 'artist portraits load from the local database');
+  await click('.downloads-toolbar .blue');
+  await wait(player + ".list.slice().sort((a,b) => a-b).join(',') === '6,7,8,9,10'", 'play all deduplicates shared artist credits');
+  await click('.downloads-toolbar .grey');
+  await click('.select-all input');
+  await wait(page + ".querySelector('.count')?.textContent.includes('5 首')", 'select all counts each collaboration once');
+  await click('.downloads-toolbar .grey');
+  await evaluate("Array.from(" + cards + ").find(c => c.textContent.includes('South')).querySelector('button').click()");
+  await wait(rows + '.length === 2', 'artist detail contains both main and featured songs');
+  await click('.downloads-toolbar .blue');
+  await wait(player + ".list.slice().sort((a,b) => a-b).join(',') === '9,10'", 'play artist is scoped to that artist');
+  await evaluate("document.querySelector('.player [title=\"下一首\"]').click()");
+  await wait(player + ".current?.id === 8 && " + player + ".play_next_list.join(',') === '10,7'", 'inserted album plays its first download offline');
+  await evaluate("document.querySelector('.player [title=\"播放列表\"]').click()");
+  await wait("document.querySelector('.next-tracks')?.textContent.includes('Song 10')", 'queue resolves local song details offline');
+  expect(await evaluate('!window.detailRequests'), 'local queue did not request remote song metadata');
+  await evaluate('history.back()');
+  await wait(rows + '.length === 2', 'queue returns to the local artist page');
+  await click('.back-to-downloads');
+  await wait(cards + '.length === 3', 'back link returns to artists');
+  await search('south');
+  await wait(cards + ".length === 1 && " + cards + "[0].textContent.includes('South')", 'artist search does not include unrelated collaborators');
+  await search('');
+  await tab(0);
+  await wait(cards + "[0].textContent.includes('Seasons')", 'albums restored');
+  await click('.downloads-toolbar .grey');
+  await click('.open-group');
+  await search('archive');
+  await wait(page + ".querySelector('.count')?.textContent.includes('0 首')", 'filter change clears hidden selections');
+  await click('.open-group');
+  await evaluate("window.confirm = text => { window.deletion = text; return false; }");
+  await click('.downloads-batch .buttons button:last-child');
+  expect(await evaluate("window.deletion.includes('1 首') && " + cards + '.length === 1'), 'deleting asks for the precise number of downloaded tracks and respects cancellation');
+  await evaluate('window.confirm = () => true');
+  await click('.downloads-batch .buttons button:last-child');
+  await wait(cards + '.length === 0', 'deleting the last song removes its album card');
+  await search('');
+  await wait(cards + '.length === 2', 'deletion leaves other albums intact');
+  await click('.downloads-toolbar .grey');
+  await click('.group-play');
+  await wait(player + ".current?.id === 8 && " + player + ".list.join(',') === '8,10,7'", 'cover play starts just that local album');
+  await evaluate(cards + "[1].querySelector('.open-group').click()");
+  await wait(rows + ".length === 1 && " + rows + "[0].textContent === 'Song 9'", 'second same-title album has its own detail page');
+  await click('.remove-album');
+  await wait(cards + ".length === 1 && !location.search && " + cards + "[0].textContent.includes('3 / 6 首')", 'deleting an album returns to the grid and preserves its namesake');
+}
 
 async function checkArtwork({ send, evaluate, goto, expect, wait }) {
   const theme = value => send('Emulation.setEmulatedMedia', {
@@ -233,7 +388,12 @@ function installFixtures() {
       case '/api/playlist/tracks/remove':
         window.removed = await input.text();
         return result({ message: 'conflict' }, 409);
-      case '/api/tracks': return result([track(7)]);
+      case '/api/tracks':
+        if (test === 'offline') {
+          window.detailRequests = true;
+          return result([], 503);
+        }
+        return result([track(7)]);
       case '/api/track': return result(track(7));
       case '/api/lyric': return result({ lrc: { lyric: '[00:00.00]Test' } });
       case '/api/playback': {
