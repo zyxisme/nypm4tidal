@@ -1,4 +1,4 @@
-//! Full-screen lyrics page (Apple Music-style, matching upstream).
+//! Full-screen lyrics page.
 
 use crate::components::Icon;
 use crate::player;
@@ -17,7 +17,6 @@ use wasm_bindgen::closure::Closure;
 struct DisplayLine {
     time: f64,
     primary: String,
-    translation: String,
 }
 
 fn clock_now() -> String {
@@ -45,7 +44,6 @@ pub fn LyricsPage() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
     let ctx_sv = StoredValue::new(ctx.clone());
     let navigate = use_navigate();
-    let lyric_type = RwSignal::new("translation".to_string());
     let fullscreen = RwSignal::new(false);
     let date = RwSignal::new(clock_now());
     let alive = RwSignal::new(true);
@@ -64,12 +62,6 @@ pub fn LyricsPage() -> impl IntoView {
     let current_track = Memo::new(move |_| ctx.player.get().current.clone());
     let bg_gradient = RwSignal::new(String::new());
     let bg_token = RwSignal::new(0u64);
-
-    Effect::new(move |_| {
-        let track_id = current_track.get().map(|t| t.id).unwrap_or(0);
-        let _ = track_id;
-        lyric_type.set("translation".to_string());
-    });
 
     // Cover-derived gradient for the "on" lyrics background (upstream uses
     // Vibrant's DarkMuted palette).
@@ -147,43 +139,14 @@ pub fn LyricsPage() -> impl IntoView {
 
     let lines = Memo::new(move |_| {
         let state = ctx.lyrics.get();
-        let settings = ctx.settings.get();
-        let kind = lyric_type.get();
-        let lrc_lines = util::parse_lrc_lines(&state.lrc);
-        let extra_src = if kind == "translation" {
-            state.tlyric.clone()
-        } else {
-            state.romalrc.clone()
-        };
-        let extra_lines = util::parse_lrc_lines(&extra_src);
-        lrc_lines
+        util::parse_lrc_lines(&state.lrc)
             .into_iter()
             .filter(|l| !l.content.is_empty())
-            .map(|l| {
-                let translation = if settings.show_lyrics_translation {
-                    extra_lines
-                        .iter()
-                        .find(|e| e.raw_time == l.raw_time && !e.content.is_empty())
-                        .map(|e| e.content.clone())
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                DisplayLine {
-                    time: l.time,
-                    primary: l.content,
-                    translation,
-                }
+            .map(|l| DisplayLine {
+                time: l.time,
+                primary: l.content,
             })
             .collect::<Vec<_>>()
-    });
-
-    let can_switch_lyric = Memo::new(move |_| {
-        let state = ctx.lyrics.get();
-        let settings = ctx.settings.get();
-        settings.show_lyrics_translation
-            && !state.tlyric.trim().is_empty()
-            && !state.romalrc.trim().is_empty()
     });
 
     let active_index = Memo::new(move |_| {
@@ -341,7 +304,6 @@ pub fn LyricsPage() -> impl IntoView {
                     } else {
                         "repeat"
                     };
-                    let lyric_switch_label = if lyric_type.get() == "translation" { "译" } else { "音" };
 
                     view! {
                         <div>
@@ -430,8 +392,8 @@ pub fn LyricsPage() -> impl IntoView {
                                                 </Show>
                                             </button>
                                             <button class="button-icon" title="添加到歌单" on:click=move |_| {
-                                                if !ctx_plus.is_account_logged_in() {
-                                                    ctx_plus.toast("此操作需要登录网易云帐号");
+                                                if !ctx_plus.is_logged_in() {
+                                                    ctx_plus.toast("此操作需要登录 TIDAL 帐号");
                                                     return;
                                                 }
                                                 ctx_plus.modals.update(|m| {
@@ -504,19 +466,6 @@ pub fn LyricsPage() -> impl IntoView {
                                             <Icon name="shuffle" />
                                         </button>
                                     </Show>
-                                    <Show when=move || can_switch_lyric.get()>
-                                        <button class="button-icon" title="切换歌词" on:click=move |_| {
-                                            lyric_type.update(|t| {
-                                                *t = if t == "translation" {
-                                                    "romaPronunciation".to_string()
-                                                } else {
-                                                    "translation".to_string()
-                                                };
-                                            });
-                                        }>
-                                            <span class="lyric-switch-icon">{lyric_switch_label}</span>
-                                        </button>
-                                    </Show>
                                 </div>
                             </div>
                         </div>
@@ -538,12 +487,10 @@ pub fn LyricsPage() -> impl IntoView {
                                 let is_highlight = index == active as usize;
                                 let time = line.time;
                                 let primary = line.primary.clone();
-                                let translation = line.translation.clone();
                                 let ctx_click = ctx_line.clone();
                                 let ctx_dbl = ctx_line.clone();
                                 let ctx_menu = ctx_line.clone();
                                 let primary_for_menu = primary.clone();
-                                let translation_for_menu = translation.clone();
                                 view! {
                                     <div
                                         id=format!("lyric-line-{index}")
@@ -570,17 +517,12 @@ pub fn LyricsPage() -> impl IntoView {
                                                 y: ev.client_y(),
                                                 target: MenuTarget::Lyric {
                                                     text: primary_for_menu.clone(),
-                                                    translation: translation_for_menu.clone(),
                                                 },
                                             }));
                                         }
                                     >
                                         <div class="content">
                                             <span>{primary}</span>
-                                            <br />
-                                            {(!translation.is_empty()).then(|| view! {
-                                                <span class="translation">{translation}</span>
-                                            })}
                                         </div>
                                     </div>
                                 }

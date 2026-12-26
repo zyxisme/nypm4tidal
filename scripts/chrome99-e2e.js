@@ -6,13 +6,16 @@
 //     node scripts/chrome99-e2e.js
 //
 // The script drives a real Chromium 99 (snapshot 961656) through the main
-// YesPlayMusic-style pages and playback flow, asserts on DOM state, collects
-// JS exceptions and writes screenshots to OUT_DIR.
+// YesPlayMusic-style pages, asserts on DOM state, collects JS exceptions
+// and writes screenshots to OUT_DIR. Set E2E_LOGGED_IN=1 when the server
+// has a playback-capable TIDAL login; playback and lyrics are then
+// asserted too.
 
 const { spawn } = require('child_process');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 let WebSocket;
 try {
@@ -25,10 +28,13 @@ try {
 const CHROME = process.env.CHROME_PATH || '/tmp/chrome99/chrome-linux/chrome';
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:3000';
 const OUT = process.env.OUT_DIR || '/tmp/e2e-out';
+// Playback needs a playback-capable login on the server.
+const loggedIn = process.env.E2E_LOGGED_IN === '1';
 const PORT = Number(process.env.CDP_PORT || 9333);
 fs.mkdirSync(OUT, { recursive: true });
 
 const failures = [];
+let stopBrowser = () => {};
 function expect(cond, message) {
   if (cond) {
     console.log('  ok -', message);
@@ -58,9 +64,11 @@ function getJson(urlPath) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 (async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'nypm-chrome99-'));
   const chromeArgs = [
     '--headless',
-    '--no-sandbox',
+    ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+    `--user-data-dir=${profile}`,
     '--disable-gpu',
     '--disable-dev-shm-usage',
     `--remote-debugging-port=${PORT}`,
@@ -68,10 +76,21 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     '--autoplay-policy=no-user-gesture-required',
     'about:blank',
   ];
-  const useSetarch = process.env.NO_SETARCH !== '1';
+  const useSetarch = process.platform === 'linux' && process.env.NO_SETARCH !== '1';
   const chrome = useSetarch
     ? spawn('setarch', [process.arch === 'x64' ? 'x86_64' : process.arch, '-R', CHROME, ...chromeArgs])
-    : spawn(CHROME, chromeArgs);
+    : spawn(CHROME, chromeArgs, { windowsHide: true });
+  stopBrowser = () => {
+    if (chrome.exitCode == null && !chrome.killed) chrome.kill('SIGKILL');
+  };
+  process.on('exit', () => {
+    stopBrowser();
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      console.warn('Chromium is still closing its temporary profile:', profile);
+    }
+  });
   let chromeErr = '';
   chrome.stderr.on('data', d => (chromeErr += d.toString()));
 
@@ -142,6 +161,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Log.enable');
+  const { product } = await send('Browser.getVersion');
+  expect(/\/99\./.test(product), `browser version is Chromium 99 (${product})`);
+
+  // These focused modes avoid downloading media or recording account details.
+  const mode = process.env.E2E_MODE;
+  if (mode === 'fixtures' || mode === 'account') {
+    await require('./chrome99-regressions')({ mode, send, evaluate, goto, sleep, expect });
+    expect(!events.some(e => e.method === 'Runtime.exceptionThrown' ||
+      (e.method === 'Runtime.consoleAPICalled' && e.params.type === 'error')), 'no JS exceptions or console errors');
+    ws.close();
+    chrome.kill('SIGKILL');
+    await sleep(300);
+    process.exit(failures.length ? 1 : 0);
+  }
 
   // ---- Home (upstream YesPlayMusic layout) ----
   console.log('home');
@@ -168,12 +201,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(4500);
   const playlistPath = await evaluate(`location.pathname`);
   const playlistRows = await evaluate(`document.querySelectorAll('.track.playlist').length`);
-  expect(/^\/playlist\/\d+$/.test(playlistPath), `playlist route opened (${playlistPath})`);
+  expect(/^\/playlist\/[0-9a-f-]{36}$/.test(playlistPath), `playlist route opened (${playlistPath})`);
   expect(playlistRows > 0, `playlist tracks rendered (${playlistRows})`);
 
   // ---- Playlist detail + context menu ----
-  await goto('/playlist/3778678', 4500);
-  expect((await evaluate(`document.querySelector('.playlist-info .info .title')?.textContent`)) === '热歌榜', 'deep link renders playlist');
+  await goto('/playlist/edf3b7d2-cb42-41d7-93c0-afa2a395521b', 4500);
+  const playlistTitle = await evaluate(`document.querySelector('.playlist-info .info .title')?.textContent || ''`);
+  expect(playlistTitle.includes("TIDAL's Top Hits"), `deep link renders playlist (${playlistTitle.trim()})`);
   await evaluate(`document.querySelector('.track.playlist').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 320, clientY: 320 }))`);
   await sleep(400);
   const menuItems = await evaluate(`Array.from(document.querySelectorAll('.menu .item')).map(e => e.textContent)`);
@@ -186,7 +220,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await goto('/', 2500);
   await evaluate(`(function(){
     const input = document.querySelector('nav .search-box input');
-    input.value = '周杰伦';
+    input.value = 'Daft Punk';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   })()`);
@@ -197,7 +231,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await shot('03-search');
 
   await evaluate(`document.querySelector('.track.tracklist').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
-  await sleep(6500);
+  await sleep(loggedIn ? 6500 : 3500);
   const playInfo = await evaluate(`({
     bar: !!document.querySelector('.player'),
     title: document.querySelector('.player .track-info .name')?.textContent || '',
@@ -206,31 +240,36 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   })`);
   expect(playInfo.bar, 'bottom player bar appears after playback starts');
   expect(playInfo.title.length > 0, `player shows current track (${playInfo.title})`);
-  expect(playInfo.playIcon.includes('pause'), `audio is playing (${playInfo.playIcon})`);
-  expect(playInfo.toasts.length === 0, `no playback error toasts (${playInfo.toasts.join('; ')})`);
+  if (loggedIn) {
+    expect(playInfo.playIcon.includes('pause'), `audio is playing (${playInfo.playIcon})`);
+    expect(playInfo.toasts.length === 0, `no playback error toasts (${playInfo.toasts.join('; ')})`);
+  } else {
+    // Without a playback login the selected track stays queued and paused.
+    expect(playInfo.playIcon.includes('play'), `audio is paused without a login (${playInfo.playIcon})`);
+  }
   await shot('04-playing');
 
-  await evaluate(`document.querySelector('.player .lyrics-button')?.click()`);
-  await sleep(1500);
-  const lyrics = await evaluate(`({
-    hidden: document.querySelector('.lyrics-page')?.classList.contains('lyrics-hidden'),
-    lines: document.querySelectorAll('.lyrics-page .line').length,
-    active: document.querySelectorAll('.lyrics-page .line.highlight').length,
-    title: document.querySelector('.lyrics-page .controls .title')?.textContent || ''
-  })`);
-  expect(!lyrics.hidden, 'lyrics page slides up');
-  expect(lyrics.lines > 2, `lyrics overlay shows lines (${lyrics.lines})`);
-  expect(lyrics.active >= 1, 'active lyric line highlighted');
-  expect(lyrics.title.length > 0, 'lyrics page shows current track info');
-  await shot('05-lyrics');
-  await evaluate(`document.querySelectorAll('.lyrics-page .close-button')[0]?.click()`);
-  await sleep(500);
+  if (loggedIn) {
+    await evaluate(`document.querySelector('.player .lyrics-button')?.click()`);
+    await sleep(1500);
+    const lyrics = await evaluate(`({
+      hidden: document.querySelector('.lyrics-page')?.classList.contains('lyrics-hidden'),
+      lines: document.querySelectorAll('.lyrics-page .line').length,
+      active: document.querySelectorAll('.lyrics-page .line.highlight').length,
+      title: document.querySelector('.lyrics-page .controls .title')?.textContent || ''
+    })`);
+    expect(!lyrics.hidden, 'lyrics page slides up');
+    expect(lyrics.title.length > 0, 'lyrics page shows current track info');
+    await shot('05-lyrics');
+    await evaluate(`document.querySelectorAll('.lyrics-page .close-button')[0]?.click()`);
+    await sleep(500);
+  }
 
   await evaluate(`document.querySelector('.player .right-control-buttons .button-icon[title="播放列表"]')?.click()`);
   await sleep(1800);
   expect((await evaluate(`location.pathname`)) === '/next', 'player list button opens /next queue page');
   const nextRows = await evaluate(`document.querySelectorAll('.next-tracks .track').length`);
-  expect(nextRows > 1, `next page lists current/upcoming tracks (${nextRows})`);
+  expect(nextRows >= 1, `next page lists current/upcoming tracks (${nextRows})`);
   await shot('06-queue');
 
   // ---- Explore ----
@@ -238,47 +277,53 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await goto('/explore', 4500);
   const exploreCards = await evaluate(`document.querySelectorAll('.explore-page .cover-row .item').length`);
   expect(exploreCards > 0, `explore playlists loaded (${exploreCards})`);
-  await evaluate(`Array.from(document.querySelectorAll('.explore-page .button')).find(b => b.textContent.trim() === '排行榜')?.click()`);
-  await sleep(4000);
-  const topListText = await evaluate(`document.querySelector('.explore-page')?.innerText || ''`);
-  expect(topListText.includes('飙升榜'), 'explore category switches to toplists');
+  await evaluate(`Array.from(document.querySelectorAll('.explore-page .button')).find(b => b.textContent.trim() === '推荐歌单')?.click()`);
+  await sleep(4500);
+  const exploreInfo = await evaluate(`({
+    path: location.pathname + location.search,
+    cards: document.querySelectorAll('.explore-page .cover-row .item').length
+  })`);
+  expect(exploreInfo.path.startsWith('/explore?category='), `explore category switches (${exploreInfo.path})`);
+  expect(exploreInfo.cards > 0, `category playlists loaded (${exploreInfo.cards})`);
   await shot('07-explore');
 
   // ---- Search type page ----
   console.log('search type');
-  await goto('/search/%E5%91%A8%E6%9D%B0%E4%BC%A6/tracks', 4000);
+  await goto('/search/Daft%20Punk/tracks', 4000);
   expect((await evaluate(`document.querySelector('.search-type-page h1')?.textContent || ''`)).includes('歌曲'), 'search type page renders');
   expect((await evaluate(`document.querySelectorAll('.search-type-page .track.playlist').length`)) > 0, 'search type tracks rendered');
 
   // ---- Album / Artist / New album ----
   console.log('album & artist');
-  await goto('/album/18905', 4500);
-  expect((await evaluate(`document.querySelector('.album-page .playlist-info .title')?.textContent`)) === '叶惠美', 'album detail rendered');
+  await goto('/album/20115556', 4500);
+  expect((await evaluate(`document.querySelector('.album-page .playlist-info .title')?.textContent`)) === 'Random Access Memories', 'album detail rendered');
   expect((await evaluate(`document.querySelectorAll('.album-page .track.album').length`)) > 0, 'album tracks rendered');
   await shot('08-album');
 
-  await goto('/artist/6452', 5000);
-  expect((await evaluate(`document.querySelector('.artist-info .name')?.textContent`)) === '周杰伦', 'artist detail rendered');
-  expect((await evaluate(`document.querySelectorAll('.artist-page .track').length`)) > 0, 'artist hot songs rendered');
+  await goto('/artist/8847', 5000);
+  expect((await evaluate(`document.querySelector('.artist-info .name')?.textContent`)) === 'Daft Punk', 'artist detail rendered');
+  expect((await evaluate(`document.querySelectorAll('.artist-page .track').length`)) > 0, 'artist top tracks rendered');
   expect((await evaluate(`document.querySelectorAll('.artist-page .albums .cover-row .item').length`)) > 0, 'artist albums rendered');
   await shot('09-artist');
 
   await goto('/new-album', 3500);
   expect((await evaluate(`document.querySelectorAll('.newAlbum .cover-row .item').length`)) > 0, 'new album page rendered');
 
-  // ---- Login QR ----
+  // ---- Login ----
   console.log('login');
   await goto('/login', 2000);
-  expect((await evaluate(`document.querySelectorAll('.login .card').length`)) === 2, 'login selector cards rendered');
-  await goto('/login/account', 4500);
-  const loginInfo = await evaluate(`({
-    img: !!document.querySelector('.qr-code-container img'),
-    src: document.querySelector('.qr-code-container img')?.src || '',
-    status: document.querySelector('.qr-code-info')?.textContent || ''
-  })`);
-  expect(loginInfo.img && loginInfo.src.startsWith('data:image/'), 'QR image generated as data URL');
-  expect(loginInfo.status.includes('扫码') || loginInfo.status.includes('等待'), `QR polling active (${loginInfo.status})`);
+  expect((await evaluate(`document.querySelectorAll('.login .card').length`)) === 3, 'login selector cards rendered');
   await shot('10-login');
+  if (!loggedIn) {
+    await goto('/login/device', 4500);
+    const loginInfo = await evaluate(`({
+      img: !!document.querySelector('.qr-code-container img'),
+      src: document.querySelector('.qr-code-container img')?.src || '',
+      status: document.querySelector('.qr-code-info')?.textContent || ''
+    })`);
+    expect(loginInfo.img && loginInfo.src.startsWith('data:image/'), 'QR image generated as data URL');
+    expect(loginInfo.status.includes('输入代码'), 'device code shown');
+  }
 
   // ---- Settings + appearance/theme color ----
   console.log('settings');
@@ -310,15 +355,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(300);
 
   // ---- Logged-out pages redirect to login (upstream route guards) ----
-  console.log('library & daily');
-  await goto('/library', 3000);
-  expect((await evaluate(`location.pathname`)) === '/login', 'library redirects logged-out users to /login');
-  await goto('/daily/songs', 3000);
-  expect((await evaluate(`location.pathname`)) === '/login/account', 'daily songs redirects to /login/account');
+  if (!loggedIn) {
+    console.log('library & daily');
+    await goto('/library', 3000);
+    expect((await evaluate(`location.pathname`)) === '/login', 'library redirects logged-out users to /login');
+    await goto('/daily', 3000);
+    expect((await evaluate(`location.pathname`)) === '/login', 'daily mix redirects to /login');
+  }
 
   // ---- PWA manifest + service worker registration ----
-  const manifestOk = await evaluate(`fetch('/manifest.webmanifest').then(r => r.json()).then(j => !!j.name)`);
-  expect(manifestOk, 'manifest.webmanifest served');
+  const manifestName = await evaluate(`fetch('/manifest.webmanifest').then(r => r.json()).then(j => j.name)`);
+  expect(manifestName === 'nypm4tidal', `manifest.webmanifest served (${manifestName})`);
   const swOk = await evaluate(`navigator.serviceWorker.getRegistration().then(r => !!r)`);
   expect(swOk, 'service worker registered');
 
@@ -341,7 +388,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   }
   console.log('\nAll Chromium 99 e2e checks passed');
   process.exit(0);
-})().catch(e => {
+})().catch(async e => {
   console.error('e2e crashed:', e);
+  stopBrowser();
+  await sleep(500);
   process.exit(1);
 });

@@ -1,6 +1,7 @@
 /target
 /crates/web/dist
 /data
+/HANDOFF.md
 .DS_Store
 .idea
 .vscode
@@ -15,5 +16,5 @@ node_modules
 # codegraph index
 .codegraph/
 
-# local reference copies (upstream YesPlayMusic + api-enhanced)
+# local UI reference copies
 docs/reference/

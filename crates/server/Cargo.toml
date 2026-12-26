@@ -1,16 +1,17 @@
 [package]
-name = "neoypm"
+name = "nypm4tidal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "neoypm"
+name = "nypm4tidal"
 path = "src/main.rs"
 
 [dependencies]
-ncm-api = { path = "../ncm-api" }
+tidal-api = { path = "../tidal-api" }
+shared = { path = "../shared" }
 axum.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -22,6 +23,8 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
+futures.workspace = true
+reqwest.workspace = true
 tokio-rustls.workspace = true
 
 [dev-dependencies]

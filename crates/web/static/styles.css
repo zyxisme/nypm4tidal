@@ -2964,15 +2964,6 @@ nav .right-part .avatar:hover {
 .settings-page .user .left .extra-info .text {
   opacity: 0.68;
 }
-.settings-page .user .left .extra-info .vip {
-  display: flex;
-  align-items: center;
-}
-.settings-page .user .left .extra-info .cvip {
-  height: 13px;
-  width: auto;
-  margin-right: 4px;
-}
 .settings-page .user .right button {
   display: flex;
   align-items: center;
@@ -3341,12 +3332,6 @@ nav .right-part .avatar:hover {
   color: var(--color-text);
   opacity: 0.38;
 }
-.login .input-box input#countryCode {
-  flex: 3;
-}
-.login .input-box input#phoneNumber {
-  flex: 12;
-}
 .login .input-box .active {
   background: var(--color-primary-bg);
 }
@@ -3440,130 +3425,6 @@ nav .right-part .avatar:hover {
   color: var(--color-text);
   text-align: center;
   margin-bottom: 28px;
-}
-
-.login.username-login {
-  display: flex;
-  color: var(--color-text);
-  align-items: flex-start;
-  justify-content: flex-start;
-}
-.login.username-login .title {
-  font-size: 42px;
-  font-weight: 700;
-  margin-bottom: 48px;
-  margin-top: 32px;
-}
-.login.username-login .sestion {
-  margin-top: 18px;
-}
-.login.username-login .sestion .name {
-  font-size: 14px;
-  font-weight: 500;
-  margin-bottom: 8px;
-  opacity: 0.78;
-}
-.login.username-login .search-box .container {
-  display: flex;
-  align-items: center;
-  height: 48px;
-  border-radius: 11px;
-  width: 326px;
-  background: var(--color-primary-bg);
-}
-.login.username-login .search-box .svg-icon {
-  height: 22px;
-  width: 22px;
-  color: var(--color-primary);
-  margin-left: 12px;
-  margin-right: 8px;
-}
-.login.username-login .search-box input {
-  flex: 1;
-  font-size: 22px;
-  border: none;
-  background: transparent;
-  width: 115%;
-  font-weight: 600;
-  margin-top: -1px;
-  color: var(--color-primary);
-}
-.login.username-login .search-box input::placeholder {
-  color: var(--color-primary);
-  opacity: 0.78;
-}
-.login.username-login .user-list {
-  display: flex;
-  flex-wrap: wrap;
-  margin-top: 24px;
-  margin-bottom: 24px;
-}
-.login.username-login .user {
-  margin-right: 16px;
-  margin-bottom: 16px;
-  display: flex;
-  align-items: center;
-  padding: 12px 12px 12px 16px;
-  border-radius: 8px;
-  width: 256px;
-  transition: 0.2s;
-  user-select: none;
-  cursor: pointer;
-}
-.login.username-login .user .head {
-  border-radius: 50%;
-  height: 44px;
-  width: 44px;
-  object-fit: cover;
-}
-.login.username-login .user .nickname {
-  font-size: 18px;
-  margin-left: 12px;
-}
-.login.username-login .user:hover {
-  background: var(--color-secondary-bg);
-}
-.login.username-login .user.active {
-  transition: 0.2s;
-  background: var(--color-primary-bg);
-}
-.login.username-login .user.active .nickname {
-  color: var(--color-primary);
-}
-
-.lastfm-callback {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  height: calc(100vh - 192px);
-}
-.lastfm-callback .section-1 {
-  margin-bottom: 16px;
-  display: flex;
-  align-items: center;
-}
-.lastfm-callback .section-1 img {
-  height: 64px;
-  margin: 20px;
-}
-.lastfm-callback .section-1 .svg-icon {
-  height: 24px;
-  width: 24px;
-  color: rgba(82, 82, 82, 0.28);
-}
-.lastfm-callback .message {
-  font-size: 1.4rem;
-  font-weight: 500;
-  color: var(--color-text);
-}
-.lastfm-callback button {
-  margin-top: 24px;
-  padding: 8px 16px;
-  border-radius: 8px;
-  background: var(--color-primary-bg);
-  color: var(--color-primary);
-  font-weight: 600;
 }
 
 /* ---------- Lyrics page ---------- */
@@ -3852,11 +3713,6 @@ nav .right-part .avatar:hover {
   transition: all 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94);
   display: inline-block;
 }
-.lyrics-page .right-side .lyrics-container .line .content span.translation {
-  opacity: 0.2;
-  font-size: 0.925em;
-  margin-top: 0.1em;
-}
 .lyrics-page .right-side .lyrics-container .line#line-1:hover,
 .lyrics-page .right-side .lyrics-container .line#line-end:hover {
   background: unset;
@@ -3872,14 +3728,6 @@ nav .right-part .avatar:hover {
 }
 .lyrics-page .right-side .lyrics-container .line.highlight .content span {
   opacity: 0.98;
-}
-.lyrics-page
-  .right-side
-  .lyrics-container
-  .line.highlight
-  .content
-  span.translation {
-  opacity: 0.65;
 }
 .lyrics-page .right-side .lyrics-container .line:first-child {
   margin-top: 50vh;

@@ -1,112 +1,79 @@
-# NeoYPM 开发与 Agent 指南
+# nypm4tidal 开发与 Agent 指南
 
-面向在本仓库中修改代码的开发者与 Coding Agent。用户使用与运行说明见 [README.md](README.md)。
+用户说明见 [README.md](README.md)，接口与部署见 [API](docs/api-support.md) 和[部署说明](docs/deployment.md)。
 
-## 项目约束与目标
+## 项目约束
 
-- **一个 musl 静态二进制**：axum 服务端、网易云 API 与 Leptos/WASM 前端全部内嵌，运行时不需要 Node、Python 或动态库。
-- **同源融合**：API 挂在 `/api/*`，前端与 API 同源部署，无跨域问题。
-- **纯 Rust 前端**：Leptos 0.8 CSR + WASM，无 npm 构建链；仅测试脚本和构建工具需要 Node。
-- **Chrome 99 兼容**：JS 通过 esbuild `--target=chrome99` 降级；WASM 只能启用 Chrome 99 支持的特性；构建时会扫描并拒绝 Chrome 99 之后才有的 JS 内置 API。
-- **原版 UI 设计**：保留 YesPlayMusic v0.4.x 网易云版界面与交互。
-- **Electron 专属功能不实现**：全局快捷键、MPRIS、Touch Bar、Discord RPC、本地音乐等不在 Web 版本范围内。
+- 音乐服务只接入 TIDAL。保留 YesPlayMusic v0.4.x 的界面和交互，只有登录、设置可按授权方式小幅调整。不引入没有数据来源的入口或模拟数据。
+- Rust 服务端同源提供 `/api/*` 与 Leptos 0.8 CSR/WASM 前端。Linux 发布版是单文件 musl 静态二进制。MV 按需加载随包分发的 Shaka Player；不依赖运行时 Node 服务。
+- 目标浏览器为 Chrome 99。注意新 JS 内置方法、WASM 特性及 MediaSource 能力差异。Electron 专属功能不在 Web 版范围内。
+- 每个实例共用一个账号。官方 OAuth、设备码与 Hi-Res PKCE 分开管理。区分已登录和可播放；不要提交账号、授权链接、私钥、环境文件或数据目录。测试使用独立目录，禁止读取已有登录数据。
 
-## 仓库结构
+## 代码结构
 
-```
-crates/
-├── ncm-crypto/   网易云请求/响应加密：weapi / eapi / linuxapi / api（含裸 RSA 模幂、AES-CBC/ECB、MD5、gzip）
-├── ncm-api/      HTTP 传输层（cookie/设备参数/状态码语义）+ 81 个 API 端点注册表
-├── shared/       前后端共享 serde 模型（Track/Playlist/Album/UserProfile/Lyric）
-├── web/          Leptos 0.8 CSR + WASM 前端（含静态资源与 PWA）
-└── server/       axum 服务端：/api 路由、SPA fallback、rust-embed 内嵌资产、CLI
-xtask/            构建编排：WASM → wasm-bindgen → wasm-opt → esbuild(chrome99) → musl 二进制
-scripts/          冒烟与端到端测试脚本
-docs/             API 支持与部署文档
-```
+| 位置 | 职责 |
+|---|---|
+| `crates/tidal-api` | TIDAL 客户端、会话刷新、接口适配、页面与媒体清单解析 |
+| `crates/shared` | 前后端共享 serde 模型；歌单 ID 是字符串，歌曲 ID 是数字 |
+| `crates/server` | axum 路由、媒体代理、TLS、SPA fallback 和内嵌前端 |
+| `crates/web` | Leptos 页面、播放、歌词、离线下载和静态资源 |
+| `xtask` | 前端构建、Chrome 99 兼容检查、musl 打包与测试编排 |
+| `scripts` | HTTP、TLS 和浏览器冒烟测试 |
 
-### 关键技术约定
+## 数据与缓存
 
-- **加密**：与 Node 版 `util/crypto.js` 逐字节对齐，测试夹具直接来自 Node 侧生成结果（`crates/ncm-crypto/tests/fixtures/golden.json`）。修改加密逻辑时不得破坏这些夹具。
-- **传输**：默认 eapi，显式 weapi/linuxapi/api 均支持；保留 Node 版的特殊状态码映射、`Set-Cookie` 清洗、响应 `e_r` 解密等行为。
-- **前端状态**：状态与缓存使用与 YesPlayMusic 兼容的 localStorage（`settings`、`data`、`player`），同时兼容旧版 `neoypm.settings` / `neoypm.player`。
-- **歌曲下载缓存**：`crates/web/src/cache.rs` 把音频、曲目信息、歌词与封面写入 IndexedDB（固定库名 `neoypm`，`audio` / `meta` / `lyrics` / `covers` / `tasks` / `images` 六个 object store，schema 版本 2：v2 只新增了 `tasks`（未完成的下载任务）和 `images`（歌手头像）），`downloads.rs` 负责下载编排，`/downloads` 页面只读本地数据。下载入口有三处：歌曲右键菜单「下载」、播放栏下载按钮、歌单/专辑页「下载全部」。下载是用户数据而不是缓存：**不设 TTL、不做容量淘汰、不随构建版本变化**。Service Worker 只清理自己的 `neoypm-shell-*` Cache Storage，绝不能删除或按版本重命名这个数据库；`DB_VERSION` 只用于 schema 迁移，升版本时迁移只补建缺失的 store，不得重写或删除已有记录。改动 schema 时新增字段必须带 `#[serde(default)]`，并在 `list_downloads` 的 `normalize_meta` 中为旧记录补默认值（只在内存里补，不改写磁盘上的旧记录），保证升级后旧下载仍可播放。`open_db` 会合并并发的打开请求并在 `versionchange` 时关闭连接，否则泄漏的连接会阻塞其他标签页升级。试听片段（`freeTrialInfo`）不得存为下载。网易云音频/封面 CDN 返回 `Access-Control-Allow-Origin: *`，浏览器可直接 `fetch`，无需服务端代理。
-- **静态资源缓存**：未带哈希的 JS/WASM URL 不得标记为跨版本 immutable；`xtask` 会把内容哈希版本写入 `index.html`、`sw.js` 与 `neoypm_bg.wasm?v=...`，避免浏览器/Service Worker 混用不同版本的 JS glue 与 WASM。
-- **构建工具版本**：`wasm-bindgen` 预编译包应与 `Cargo.lock` 中版本一致（当前 0.2.130）；binaryen 需使用能正确保留 `__wbindgen_externrefs` externref table 的版本（CI 固定 120，Ubuntu 24.04 自带的 108 会破坏它）；esbuild 固定为 0.25.5（见 `.github/workflows/release.yml`）。
-- **版本号**：由 `crates/server/build.rs` 在编译期写入：优先 `NEOYPM_VERSION`，否则 `git describe --tags --long --dirty --match 'v[0-9]*'`，最后退回 workspace 版本。`neoypm --version` 与 `/api/health` 使用同一版本。
+- 前端 localStorage 键使用 `nypm4tidal.` 前缀，不读取其他应用的状态。`/api` 响应不得由 Service Worker 缓存。写请求使用表单和 `x-nypm4tidal: 1`。
+- `cache.rs` 管理 IndexedDB `nypm4tidal` 的 `audio`、`meta`、`lyrics`、`covers`、`tasks`、`images`。下载是用户数据，不设 TTL，不自动淘汰，不随版本更名。`downloads.rs` 管理任务和中断恢复；`/downloads` 应能在离线时读取本地数据。
+- schema 升级仅补建缺失的 store，不改写已有下载。新增字段使用 `#[serde(default)]`，在内存中补齐旧记录。保留并发打开合并逻辑和 `versionchange` 关闭行为。
+- Service Worker 只清理 `nypm4tidal-shell-*` 缓存。未版本化的 JS/WASM 不能设为 immutable。构建时对 HTML、Service Worker、JS 引用的 WASM 使用一致的资源版本。
 
-## 开发与构建
+## 构建与校验
 
-环境要求：Rust 1.100.1+、`x86_64-unknown-linux-musl` 与 `wasm32-unknown-unknown` target、musl 交叉编译器、`wasm-bindgen`、`wasm-opt`、`esbuild`。
+工具链见 `rust-toolchain.toml`。`wasm-bindgen-cli` 需与 `Cargo.lock` 一致（0.2.130）。使用 Binaryen 120 和 esbuild 0.25.5；旧版 Binaryen 可能破坏 `__wbindgen_externrefs` 表。Linux 静态版还需 musl 工具链。
 
 ```bash
-rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
-cargo install --version 0.2.130 wasm-bindgen-cli
-# Debian/Ubuntu: apt-get install binaryen esbuild musl-tools
-
-cargo xtask web      # 仅构建前端到 crates/web/dist
-cargo xtask dist     # 构建前端 + musl 静态二进制并验证静态链接
-cargo xtask check    # fmt + 测试 + clippy + wasm 类型检查
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo xtask web       # 生成 crates/web/dist，再编译服务端
+cargo xtask check     # fmt、原生测试、clippy、WASM 类型检查
+cargo run -p nypm4tidal -- --dist-dir crates/web/dist --data-dir ./data
 ```
 
-`cargo xtask web` 流程：构建 `web` WASM → `wasm-bindgen` → `wasm-opt`（启用 Chrome 99 支持的 wasm 特性）→ 校验 externref table 导出 → esbuild 降级 JS 到 Chrome 99 → Chrome 99 API 扫描 → 注入内容哈希版本 → 复制静态资源并替换 `__BUILD_VERSION__`。
-
-开发前端时可用 `--dist-dir` 从磁盘读取 `crates/web/dist`，无需重新编译服务端：
+`cargo xtask web` 依次执行 WASM release 构建、wasm-bindgen、wasm-opt、externref 表校验、esbuild 降级与 API 扫描，然后复制静态文件并注入版本。开发时使用 `--dist-dir` 可直接读取重新构建的资源。
 
 ```bash
-./target/release/neoypm --dist-dir crates/web/dist
+rustup target add x86_64-unknown-linux-musl
+cargo xtask dist
+scripts/smoke.sh
+scripts/tls-smoke.sh
 ```
 
-## 测试与校验
+修改 Rust 逻辑后运行 `cargo xtask check`；更改资源、构建或服务路由后验证静态文件与 API。冒烟脚本通过 `BIN` 指定其他平台产物。加上 `SMOKE_ONLINE=1` 可额外验证真实搜索、首页和发现分类；默认的发布检查不依赖地区性网络响应。
+
+### 浏览器测试
 
 ```bash
-cargo xtask check      # fmt + 单元/集成测试 + clippy + wasm 类型检查
-cargo test --workspace --exclude web
-scripts/smoke.sh       # 启动 musl 二进制检查 API/SPA/内嵌资源
+scripts/fetch-chrome99.sh
+npm install --prefix /tmp/e2e ws
+NODE_PATH=/tmp/e2e/node_modules CHROME_PATH=/tmp/chrome99/chrome-linux/chrome \
+  BASE_URL=http://127.0.0.1:3000 node scripts/chrome99-e2e.js
 ```
 
-修改 Rust 服务端、API、加密或前端逻辑后至少运行 `cargo xtask check`；改动内嵌资产、构建流程或服务端路由后还需运行 `scripts/smoke.sh`。
+默认检查匿名页面、登录入口、路由、主题和 PWA。使用同一命令时可设置以下环境变量。
 
-### 真实 Chromium 99 冒烟测试
+- `E2E_MODE=fixtures` 在临时浏览器中拦截 API 请求，验证每日推荐、失效 Mix、音乐库分页、切换账号、混合歌单的位置与重复曲目、收藏和本地静音音频的离线回放。此模式不会修改真实账号。
+- `E2E_MODE=account` 对专用授权实例检查每日推荐、音乐库和私人 FM 页面。要求账号有可用的私人 Mix。此模式不播放音频，不保存账号截图。
 
-前端改动应尽量在真实 Chromium 99 中验证：
+仅在专用测试实例已获播放授权、且具备所测内容的使用权限时启用 `E2E_LOGGED_IN=1`。不要在自动化中填写真实凭据。
 
-```bash
-scripts/fetch-chrome99.sh          # 下载 Chromium 99 快照 (revision 961656)
-cd /tmp/e2e && npm i ws            # 仅测试脚本需要 ws
-CHROME_PATH=/tmp/chrome99/chrome-linux/chrome BASE_URL=http://127.0.0.1:3000 \
-  node scripts/chrome99-e2e.js
-```
+## 发布
 
-脚本会遍历首页、搜索、播放、歌词、探索、歌单、专辑、歌手、登录、设置、音乐库、每日推荐，检查 DOM 数据与 JS 异常，并输出截图。在较新内核的 Linux 上运行旧版 Chromium 时如遇到 PartitionAlloc 崩溃，可使用 `setarch $(uname -m) -R` 关闭 ASLR（脚本已自动处理）。
+`.github/workflows/release.yml` 对主分支和 PR 构建前端并运行 `cargo xtask check`。发布时复用同一份前端，构建 Linux musl 和 Windows MSVC 的 x86_64、arm64 产物。四个程序都要通过 HTTP 冒烟测试和版本检查，Linux 另检查静态链接、HTTPS 和 HTTP/2。发布附件包括 `SHA256SUMS.txt`。
 
-## 发布流程
+1. 更新 `Cargo.toml` 中的 workspace 版本和 `Cargo.lock`。可在 `.github/releases/vX.Y.Z.md` 编写说明，缺省时由 GitHub 生成。升级 wasm-bindgen 或 Binaryen 时同步更新工作流中的下载校验值。
+2. 推送与 workspace 匹配的 `vX.Y.Z` 标签，或在 Actions 中手动运行 Release，留空标签时自动使用 workspace 版本。已有标签必须指向当前构建的提交。工作流不会覆盖已发布的版本。
+3. 核对 Release 附件、校验值以及 `nypm4tidal --version` 和 `/api/health`。本地版本由 `crates/server/build.rs` 依次从 `NYPMTIDAL_VERSION`、匹配 `v*` 的 Git 标签与 workspace 版本解析。
 
-`.github/workflows/release.yml` 在推送 `v*` 标签时自动构建并发布 GitHub Release，也可以手动触发（Actions → Release → Run workflow）。
+未经要求不要提交、打标签、推送或发布。
 
-```bash
-git tag -a v0.1.1 -m "NeoYPM v0.1.1"
-git push origin v0.1.1
-```
-
-流水线使用 GitHub 托管的多架构原生 runner：
-
-| 产物 | 目标 | Runner |
-|---|---|---|
-| `neoypm-linux-x86_64` | `x86_64-unknown-linux-musl`（静态） | `ubuntu-24.04` |
-| `neoypm-linux-arm64` | `aarch64-unknown-linux-musl`（静态） | `ubuntu-24.04-arm` |
-| `neoypm-windows-x86_64.exe` | `x86_64-pc-windows-msvc` | `windows-latest` |
-| `neoypm-windows-arm64.exe` | `aarch64-pc-windows-msvc` | `windows-11-arm` |
-
-前端 WASM 只需在 Ubuntu 上构建一次（`cargo xtask web`），产物作为 artifact 传递给各平台，与 Rust 服务端一起编译进单文件。Release 附带 `SHA256SUMS.txt` 与自动生成的更新说明；Linux 产物在发布前会验证静态链接并运行 `scripts/smoke.sh`。
-
-## 参考文档
-
-- [API 支持情况](docs/api-support.md)
-- [部署说明](docs/deployment.md)
-- [用户 README](README.md)
-
-### 本地离线参考（已 gitignore，不提交）
-
-- `docs/reference/YesPlayMusic/`：上游 [qier222/YesPlayMusic](https://github.com/qier222/YesPlayMusic) `v0.4.11`（v0.4.x 最新标签）的源码副本，用于原版界面与交互对照。
-- `docs/reference/api-enhanced/`：由 `/root/api.tar.gz` 解压得到的 api-enhanced（NeteaseCloudMusicApi 增强版）源码及依赖，用于 API 行为对照。
+本地 `docs/reference/YesPlayMusic/` 为界面对照资料，不参与构建或提交。

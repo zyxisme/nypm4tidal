@@ -1,18 +1,14 @@
-use crate::api;
-use crate::components::{Icon, PageLoading, TrackList};
+use crate::components::{ErrorView, Icon, PageLoading, TrackList};
 use crate::player;
 use crate::store::AppCtx;
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use leptos_router::hooks::use_navigate;
 
 #[component]
 pub fn DailyPage() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
     let navigate = use_navigate();
-    let logged = Memo::new(move |_| {
-        ctx.user.get().is_some() && ctx.login_mode.get().as_deref() == Some("account")
-    });
+    let logged = Memo::new(move |_| ctx.is_logged_in());
 
     Effect::new({
         let ctx = ctx.clone();
@@ -24,17 +20,10 @@ pub fn DailyPage() -> impl IntoView {
                 return;
             }
             if !is_logged {
-                navigate("/login/account", Default::default());
+                navigate("/login", Default::default());
                 return;
             }
-            if ctx.daily_tracks.with(|list| list.is_empty()) {
-                let ctx2 = ctx.clone();
-                spawn_local(async move {
-                    if let Ok(list) = api::fetch_daily_songs().await {
-                        ctx2.daily_tracks.set(list);
-                    }
-                });
-            }
+            ctx.load_daily_tracks();
         }
     });
 
@@ -47,14 +36,26 @@ pub fn DailyPage() -> impl IntoView {
                 if !logged.get() {
                     return view! { <PageLoading /> }.into_any();
                 }
-                if ctx.daily_tracks.with(|l| l.is_empty()) {
+                if ctx.daily_loading.get() && !ctx.daily_loaded.get() {
                     return view! { <PageLoading /> }.into_any();
+                }
+                if let Some(error) = ctx.daily_error.get() {
+                    return view! { <ErrorView message=error /> }.into_any();
+                }
+                if ctx.daily_tracks.with(|l| l.is_empty()) {
+                    return view! {
+                        <div class="empty-card">
+                            <h2>"今天暂无每日推荐"</h2>
+                            <p>"TIDAL 暂时没有为这个帐号生成可播放的推荐歌曲。"</p>
+                        </div>
+                    }
+                    .into_any();
                 }
                 let ctx_play = ctx.clone();
                 view! {
                     <div class="special-playlist">
                         <div class="title gradient">"每日歌曲推荐"</div>
-                        <div class="subtitle">"根据你的音乐口味生成 · 每天6:00更新"</div>
+                        <div class="subtitle">"根据你的听歌口味生成的专属 Mix · 每天更新"</div>
                         <div class="buttons">
                             <button class="button-two-tone grey" on:click=move |_| player::play_daily(&ctx_play)>
                                 <Icon name="play" />"播放"
@@ -65,8 +66,8 @@ pub fn DailyPage() -> impl IntoView {
                         tracks=ctx.daily_tracks.get()
                         kind="playlist".to_string()
                         source_kind="url".to_string()
-                        source_id=0
-                        source_path="/daily/songs".to_string()
+
+                        source_path="/daily".to_string()
                     />
                 }.into_any()
             }}

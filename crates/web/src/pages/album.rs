@@ -39,22 +39,9 @@ pub fn AlbumPage() -> impl IntoView {
             }
         }
     });
-    let sub_res = LocalResource::new(move || {
-        let id = id.get();
-        let _bump = bump.get();
-        async move {
-            if id == 0 || !ctx.is_account_logged_in() {
-                Ok(false)
-            } else {
-                api::fetch_album_subscribed(id).await
-            }
-        }
-    });
-    let subscribed = RwSignal::new(false);
-    Effect::new(move |_| {
-        if let Some(Ok(v)) = sub_res.get() {
-            subscribed.set(v);
-        }
+    let subscribed = Memo::new(move |_| {
+        let current = id.get();
+        ctx.liked.with(|state| state.ids.albums.contains(&current))
     });
     let artist_id = Memo::new(move |_| {
         album_res
@@ -69,7 +56,9 @@ pub fn AlbumPage() -> impl IntoView {
             if aid == 0 {
                 Ok::<_, String>(Vec::new())
             } else {
-                api::fetch_artist_albums(aid, 100).await
+                api::fetch_artist_albums(aid, 0, 100)
+                    .await
+                    .map(|(list, _)| list)
             }
         }
     });
@@ -103,15 +92,17 @@ pub fn AlbumPage() -> impl IntoView {
                     let album_type = album.display_type();
                     let publish_time = album.publish_time.unwrap_or(0);
                     let year = util::year_from_ms(publish_time);
-                    let size = album
-                        .size
-                        .unwrap_or_else(|| album.songs.len() as i64);
+                    let size = if album.number_of_tracks > 0 {
+                        album.number_of_tracks
+                    } else {
+                        album.songs.len() as i64
+                    };
                     let duration_ms: i64 = album.songs.iter().map(|t| t.duration_ms()).sum();
                     let human_duration = util::format_duration_human(duration_ms);
                     let description = album.description.clone().unwrap_or_default();
                     let description_attr = description.clone();
                     let explicit = album.is_explicit();
-                    let company = album.company.clone().unwrap_or_default();
+                    let label = album.label.clone().unwrap_or_default();
                     let tracks = album.songs.clone();
                     let description_nonempty = !description.is_empty();
 
@@ -152,16 +143,19 @@ pub fn AlbumPage() -> impl IntoView {
                     };
                     let sub_ctx = ctx.clone();
                     let toggle_sub = move |_| {
-                        if !sub_ctx.is_account_logged_in() {
-                            sub_ctx.toast("此操作需要登录网易云帐号");
+                        if !sub_ctx.is_logged_in() {
+                            sub_ctx.toast("此操作需要登录 TIDAL 帐号");
                             return;
                         }
                         let ctx2 = sub_ctx.clone();
+                        let epoch = ctx2.session_epoch.get_untracked();
+                        let now = !subscribed.get_untracked();
                         spawn_local(async move {
-                            let now = !subscribed.get_untracked();
-                            match api::like_album(album_id, now).await {
+                            let result = api::like_album(album_id, now).await;
+                            if !ctx2.session_active(epoch) { return; }
+                            match result {
                                 Ok(_) => {
-                                    subscribed.set(now);
+                                    ctx2.update_membership(|ids| &mut ids.albums, album_id, now);
                                     ctx2.toast(if now {
                                         "已保存到音乐库"
                                     } else {
@@ -177,7 +171,7 @@ pub fn AlbumPage() -> impl IntoView {
                     // Group tracks by disc.
                     let mut discs: BTreeMap<i64, Vec<Track>> = BTreeMap::new();
                     for track in tracks.clone() {
-                        let disc = track.cd.unwrap_or(1);
+                        let disc = track.disc();
                         discs.entry(disc).or_default().push(track);
                     }
                     let multi_disc = discs.len() > 1;
@@ -190,10 +184,10 @@ pub fn AlbumPage() -> impl IntoView {
                                     <TrackList
                                         tracks=list
                                         kind="album".to_string()
-                                        playlist_id=album_id
+                                        playlist_id=album_id.to_string()
                                         album_artist=artist_name.clone()
                                         source_kind="album".to_string()
-                                        source_id=album_id
+                                        source_id=album_id.to_string()
                                         source_path=format!("/album/{album_id}")
                                         play_mode="album".to_string()
                                     />
@@ -216,15 +210,12 @@ pub fn AlbumPage() -> impl IntoView {
                             .collect();
                         let real: Vec<shared::Album> = others
                             .iter()
-                            .filter(|a| a.kind == "专辑")
+                            .filter(|a| a.display_type() == "Album")
                             .cloned()
                             .collect();
                         let eps: Vec<shared::Album> = others
                             .iter()
-                            .filter(|a| {
-                                a.kind == "EP"
-                                    || (a.kind == "EP/Single" && a.size.unwrap_or(0) > 1)
-                            })
+                            .filter(|a| a.display_type() == "EP")
                             .cloned()
                             .collect();
                         let rest: Vec<shared::Album> = others
@@ -252,7 +243,7 @@ pub fn AlbumPage() -> impl IntoView {
                     view! {
                         <div class="playlist-info" on:contextmenu=open_menu_ev>
                             <Cover
-                                id=album_id
+                                id=album_id.to_string()
                                 kind="album".to_string()
                                 image_url=cover
                                 fixed_size=288
@@ -265,7 +256,7 @@ pub fn AlbumPage() -> impl IntoView {
                                 <div class="title">{title}</div>
                                 {(!subtitle.is_empty()).then(|| view! { <div class="subtitle">{subtitle}</div> })}
                                 <div class="artist">
-                                    {if artist_id_val == 104700 {
+                                    {if artist_name_artist == "Various Artists" {
                                         view! { <span>"Compilation by Various Artists"</span> }.into_any()
                                     } else {
                                         view! {
@@ -325,7 +316,7 @@ pub fn AlbumPage() -> impl IntoView {
                         {discs_view}
                         <div class="extra-info">
                             <div class="release-date">{format!("发行于 {}", util::format_date_ms(publish_time))}</div>
-                            {(!company.is_empty()).then(|| view! { <div class="copyright">{format!("© {company}")}</div> })}
+                            {(!label.is_empty()).then(|| view! { <div class="copyright">{format!("℗ {label}")}</div> })}
                         </div>
                         {show_more.then(|| {
                             view! {

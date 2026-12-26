@@ -1,4 +1,4 @@
-//! Build orchestration for the NeoYPM Rust rewrite.
+//! Build orchestration for the nypm4tidal Rust rewrite.
 //!
 //! Usage:
 //!   cargo xtask web    - build WASM frontend into crates/web/dist
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Parser)]
-#[command(name = "xtask", about = "NeoYPM build tasks")]
+#[command(name = "xtask", about = "nypm4tidal build tasks")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -60,6 +60,7 @@ fn build_web() -> Result<PathBuf> {
         .env("CARGO_PROFILE_RELEASE_STRIP", "false")
         .args([
             "build",
+            "--locked",
             "-p",
             "web",
             "--target",
@@ -74,14 +75,14 @@ fn build_web() -> Result<PathBuf> {
         "web",
         "--no-typescript",
         "--out-name",
-        "neoypm",
+        "nypm4tidal",
         "--out-dir",
         dist.to_str().unwrap(),
         wasm_src.to_str().unwrap(),
     ]))?;
 
-    let wasm_out = dist.join("neoypm_bg.wasm");
-    let wasm_opt = dist.join("neoypm_bg.opt.wasm");
+    let wasm_out = dist.join("nypm4tidal_bg.wasm");
+    let wasm_opt = dist.join("nypm4tidal_bg.opt.wasm");
     run(Command::new("wasm-opt").args([
         "-Oz",
         "--enable-bulk-memory",
@@ -98,8 +99,8 @@ fn build_web() -> Result<PathBuf> {
     verify_externref_table(&wasm_out)?;
 
     // Transpile generated JS glue to Chrome 99 syntax.
-    let js_out = dist.join("neoypm.js");
-    let js_tmp = dist.join("neoypm.esbuild.js");
+    let js_out = dist.join("nypm4tidal.js");
+    let js_tmp = dist.join("nypm4tidal.esbuild.js");
     run(Command::new("esbuild").args([
         js_out.to_str().unwrap(),
         "--target=chrome99",
@@ -115,10 +116,10 @@ fn build_web() -> Result<PathBuf> {
     let wasm_bytes = std::fs::read(&wasm_out)?;
     let js_bytes = std::fs::read(&js_out)?;
     let version = build_version(&[&wasm_bytes, &js_bytes]);
-    let wasm_url = format!("neoypm_bg.wasm?v={version}");
+    let wasm_url = format!("nypm4tidal_bg.wasm?v={version}");
 
     let mut js_text = String::from_utf8(js_bytes)?;
-    const WASM_URL: &str = "\"neoypm_bg.wasm\"";
+    const WASM_URL: &str = "\"nypm4tidal_bg.wasm\"";
     if !js_text.contains(WASM_URL) {
         bail!("generated wasm-bindgen glue no longer contains {WASM_URL}");
     }
@@ -272,13 +273,14 @@ fn build_dist() -> Result<()> {
     build_web()?;
     run(Command::new("cargo").current_dir(&root).args([
         "build",
+        "--locked",
         "--release",
         "--target",
         "x86_64-unknown-linux-musl",
         "-p",
-        "neoypm",
+        "nypm4tidal",
     ]))?;
-    let binary = root.join("target/x86_64-unknown-linux-musl/release/neoypm");
+    let binary = root.join("target/x86_64-unknown-linux-musl/release/nypm4tidal");
     if !binary.exists() {
         bail!("binary missing: {}", binary.display());
     }
@@ -324,12 +326,14 @@ fn run_check() -> Result<()> {
         .args(["fmt", "--all", "--", "--check"]))?;
     run(Command::new("cargo").current_dir(&root).args([
         "test",
+        "--locked",
         "--workspace",
         "--exclude",
         "web",
     ]))?;
     run(Command::new("cargo").current_dir(&root).args([
         "clippy",
+        "--locked",
         "--workspace",
         "--exclude",
         "web",
@@ -340,6 +344,7 @@ fn run_check() -> Result<()> {
     ]))?;
     run(Command::new("cargo").current_dir(&root).args([
         "check",
+        "--locked",
         "-p",
         "web",
         "--target",

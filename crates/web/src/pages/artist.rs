@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_params_map};
-use shared::{Album, ArtistRef, Mv, Track};
+use shared::{Album, Artist, Track, Video};
 
 #[component]
 pub fn ArtistPage() -> impl IntoView {
@@ -35,6 +35,16 @@ pub fn ArtistPage() -> impl IntoView {
             }
         }
     });
+    let top_tracks_res = LocalResource::new(move || {
+        let id = id.get();
+        async move {
+            if id == 0 {
+                Ok::<_, String>((Vec::new(), false))
+            } else {
+                api::fetch_artist_top_tracks(id, 0, 24).await
+            }
+        }
+    });
     let albums_res = LocalResource::new(move || {
         let id = id.get();
         let _bump = bump.get();
@@ -42,7 +52,9 @@ pub fn ArtistPage() -> impl IntoView {
             if id == 0 {
                 Ok::<_, String>(Vec::new())
             } else {
-                api::fetch_artist_albums(id, 200).await
+                api::fetch_artist_albums(id, 0, 100)
+                    .await
+                    .map(|(list, _)| list)
             }
         }
     });
@@ -58,9 +70,8 @@ pub fn ArtistPage() -> impl IntoView {
     });
     let similar_res = LocalResource::new(move || {
         let id = id.get();
-        let logged = ctx.is_account_logged_in();
         async move {
-            if id == 0 || !logged {
+            if id == 0 {
                 Ok::<_, String>(Vec::new())
             } else {
                 api::fetch_similar_artists(id).await
@@ -68,11 +79,9 @@ pub fn ArtistPage() -> impl IntoView {
         }
     });
 
-    let followed = RwSignal::new(false);
-    Effect::new(move |_| {
-        if let Some(Ok((artist, _))) = artist_res.get() {
-            followed.set(artist.followed);
-        }
+    let followed = Memo::new(move |_| {
+        let current = id.get();
+        ctx.liked.with(|state| state.ids.artists.contains(&current))
     });
     let show_more_pop = RwSignal::new(false);
     let show_desc = RwSignal::new(false);
@@ -86,10 +95,10 @@ pub fn ArtistPage() -> impl IntoView {
             {move || match artist_res.get() {
                 None => view! { <PageLoading /> }.into_any(),
                 Some(Err(e)) => view! { <ErrorView message=e /> }.into_any(),
-                Some(Ok((artist, songs))) => {
+                Some(Ok(artist)) => {
                     let artist_id = artist.id;
                     let name = artist.name.clone();
-                    let image = artist.image(1024);
+                    let image = artist.image_or_default(1024);
                     let brief = artist.brief_desc();
                     let brief_attr = brief.clone();
                     let music_size = artist.music_size.unwrap_or(0);
@@ -127,15 +136,18 @@ pub fn ArtistPage() -> impl IntoView {
                     };
                     let follow_ctx = ctx.clone();
                     let toggle_follow = move |_| {
-                        if !follow_ctx.is_account_logged_in() {
-                            follow_ctx.toast("此操作需要登录网易云帐号");
+                        if !follow_ctx.is_logged_in() {
+                            follow_ctx.toast("此操作需要登录 TIDAL 帐号");
                             return;
                         }
                         let ctx2 = follow_ctx.clone();
+                        let epoch = ctx2.session_epoch.get_untracked();
+                        let now = !followed.get_untracked();
                         spawn_local(async move {
-                            let now = !followed.get_untracked();
-                            match api::follow_artist(artist_id, now).await {
-                                Ok(_) => followed.set(now),
+                            let result = api::follow_artist(artist_id, now).await;
+                            if !ctx2.session_active(epoch) { return; }
+                            match result {
+                                Ok(_) => ctx2.update_membership(|ids| &mut ids.artists, artist_id, now),
                                 Err(e) => ctx2.toast(format!("操作失败：{e}")),
                             }
                         });
@@ -159,7 +171,11 @@ pub fn ArtistPage() -> impl IntoView {
                         scroll_to("mvs");
                     };
 
-                    let popular: Vec<Track> = songs;
+                    let popular: Vec<Track> = top_tracks_res
+                        .get()
+                        .and_then(|r| r.ok())
+                        .map(|(list, _)| list)
+                        .unwrap_or_default();
 
                     let albums_list: Vec<Album> = albums_res
                         .get()
@@ -168,12 +184,12 @@ pub fn ArtistPage() -> impl IntoView {
                     let latest_release = albums_list.first().cloned();
                     let albums: Vec<Album> = albums_list
                         .iter()
-                        .filter(|a| a.kind == "专辑" || a.kind == "精选集")
+                        .filter(|a| a.display_type() == "Album")
                         .cloned()
                         .collect();
                     let eps: Vec<Album> = albums_list
                         .iter()
-                        .filter(|a| matches!(a.kind.as_str(), "EP/Single" | "EP" | "Single"))
+                        .filter(|a| a.display_type() != "Album")
                         .cloned()
                         .collect();
                     let album_items: Vec<RowItem> = albums
@@ -185,7 +201,7 @@ pub fn ArtistPage() -> impl IntoView {
                         .map(|a| RowItem::album(a, "albumType+releaseYear"))
                         .collect();
 
-                    let (mvs, has_more_mv): (Vec<Mv>, bool) = mvs_res
+                    let (mvs, has_more_mv): (Vec<Video>, bool) = mvs_res
                         .get()
                         .and_then(|r| r.ok())
                         .unwrap_or_default();
@@ -195,7 +211,7 @@ pub fn ArtistPage() -> impl IntoView {
                     let has_mvs_block = !mvs.is_empty();
                     let has_eps_block = !ep_items.is_empty();
 
-                    let similar: Vec<ArtistRef> = similar_res
+                    let similar: Vec<Artist> = similar_res
                         .get()
                         .and_then(|r| r.ok())
                         .unwrap_or_default();
@@ -248,11 +264,11 @@ pub fn ArtistPage() -> impl IntoView {
                                         let name = album.name.clone();
                                         let date = util::format_date_ms(album.publish_time.unwrap_or(0));
                                         let kind = album.display_type();
-                                        let size = album.size.unwrap_or_else(|| album.songs.len() as i64);
+                                        let size = album.number_of_tracks.max(album.songs.len() as i64);
                                         view! {
                                             <div class="container">
                                                 <Cover
-                                                    id=album_id
+                                                    id=album_id.to_string()
                                                     kind="album".to_string()
                                                     image_url=cover
                                                     fixed_size=128
@@ -269,13 +285,10 @@ pub fn ArtistPage() -> impl IntoView {
                                         }
                                     })}
                                     {latest_mv.clone().map(|mv| {
-                                        let mv_id = mv.mv_id();
-                                        if mv_id == 0 {
-                                            return view! { <span></span> }.into_any();
-                                        }
-                                        let cover = mv.cover_url(464);
+                                        let mv_id = mv.id;
+                                        let cover = mv.cover_or_default(464);
                                         let mv_name = mv.display_name();
-                                        let date = mv.publish_time_text();
+                                        let date = mv.publish_date();
                                         let hover = RwSignal::new(false);
                                         let nav_cover = format!("/mv/{mv_id}");
                                         view! {
@@ -323,7 +336,7 @@ pub fn ArtistPage() -> impl IntoView {
                                         tracks=list
                                         kind="tracklist".to_string()
                                         source_kind="artist".to_string()
-                                        source_id=artist_id
+                                        source_id=artist_id.to_string()
                                         source_path=source_path.clone()
                                     />
                                 }
@@ -341,7 +354,6 @@ pub fn ArtistPage() -> impl IntoView {
                                 <CoverRow
                                     items=album_items.clone()
                                     kind="album".to_string()
-                                    show_play_count=false
                                 />
                             </div>
                         </Show>

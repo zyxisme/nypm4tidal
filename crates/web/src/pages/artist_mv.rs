@@ -4,7 +4,7 @@ use crate::store::AppCtx;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::use_params_map;
-use shared::Mv;
+use shared::Video;
 
 #[component]
 pub fn ArtistMvPage() -> impl IntoView {
@@ -23,11 +23,11 @@ pub fn ArtistMvPage() -> impl IntoView {
             if id == 0 {
                 Err("无效的歌手 ID".to_string())
             } else {
-                api::fetch_artist(id).await.map(|(a, _)| a)
+                api::fetch_artist(id).await
             }
         }
     });
-    let mvs = RwSignal::new(Vec::<Mv>::new());
+    let mvs = RwSignal::new(Vec::<Video>::new());
     let has_more = RwSignal::new(true);
     let loading = RwSignal::new(false);
     let seq = RwSignal::new(0u64);
@@ -105,7 +105,7 @@ pub fn ArtistMvPage() -> impl IntoView {
                 Some(Err(e)) => view! { <ErrorView message=e /> }.into_any(),
                 Some(Ok(artist)) => {
                     let name = artist.name.clone();
-                    let avatar = artist.image(1024);
+                    let avatar = artist.image_or_default(1024);
                     view! {
                         <h1>
                             <img class="avatar" src=avatar loading="lazy" alt="" />

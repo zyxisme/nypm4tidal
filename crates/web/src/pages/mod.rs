@@ -22,7 +22,7 @@ pub use downloads::DownloadsPage;
 pub use explore::ExplorePage;
 pub use home::HomePage;
 pub use library::LibraryPage;
-pub use login::{LastfmCallbackPage, LoginAccountPage, LoginPage, LoginUsernamePage};
+pub use login::{LoginDevicePage, LoginHiresPage, LoginPage};
 pub use mv::MvPage;
 pub use new_album::NewAlbumPage;
 pub use next::NextPage;

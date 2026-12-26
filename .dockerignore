@@ -1,6 +1,6 @@
-target
-crates/web/dist
-.git
-.rpi
-data
-node_modules
+# Dockerfile copies only the prebuilt static executable.
+**
+!target/
+!target/x86_64-unknown-linux-musl/
+!target/x86_64-unknown-linux-musl/release/
+!target/x86_64-unknown-linux-musl/release/nypm4tidal

@@ -77,7 +77,7 @@ fn apply_view(
 fn source() -> crate::store::PlaylistSource {
     crate::store::PlaylistSource {
         kind: "downloads".to_string(),
-        id: 0,
+        id: "downloads".to_string(),
         path: "/downloads".to_string(),
     }
 }

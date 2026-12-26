@@ -1,4 +1,4 @@
-//! Shared UI components matching YesPlayMusic v0.4.x's NetEase design.
+//! Shared UI components matching YesPlayMusic v0.4.x's design.
 
 use crate::player;
 use crate::store::{AppCtx, MenuState, MenuTarget, PlaylistSource, TrackContext};
@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_location, use_navigate};
-use shared::{Album, ArtistRef, Mv, Playlist, Track, format_duration, format_play_count};
+use shared::{Album, Artist, Playlist, Track, Video, format_duration};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use wasm_bindgen::closure::Closure;
@@ -294,7 +294,7 @@ pub fn Scrollbar() -> impl IntoView {
 
 #[component]
 pub fn Cover(
-    id: i64,
+    id: String,
     kind: String,
     image_url: String,
     #[prop(optional)] fixed_size: u32,
@@ -312,8 +312,10 @@ pub fn Cover(
     } else {
         play_button_size
     };
+    // Albums and artists have numeric ids, playlists have UUIDs.
+    let numeric_id: i64 = id.parse().unwrap_or(0);
     let image = if image_url.is_empty() {
-        shared::default_cover(if fixed_size > 0 { fixed_size } else { 512 })
+        shared::DEFAULT_COVER.to_string()
     } else {
         image_url
     };
@@ -329,41 +331,38 @@ pub fn Cover(
     };
     let play_style = format!("width:{play_size}%;height:{play_size}%;");
     let shadow_style = format!("background-image:url('{}');", image.replace('\'', "%27"));
-    let image_for_shadow = image.clone();
-    let kind_for_play = kind.clone();
-    let kind_for_nav = kind.clone();
-    let kind_for_cover = kind.clone();
-    let image_attr = image.clone();
-    let _ = image_for_shadow;
-    // Album covers stored by a download are shown when offline. The signal
+    // Covers stored by a download are shown when offline. The signal
     // starts at the network URL and flips to the local blob once read.
     let image_for_img = match kind.as_str() {
-        "album" if id != 0 => crate::downloads::local_cover_source(id, image.clone()),
-        "artist" if id != 0 => crate::downloads::local_artist_image_source(id, image.clone()),
+        "album" if numeric_id != 0 => {
+            crate::downloads::local_cover_source(numeric_id, image.clone())
+        }
+        "artist" if numeric_id != 0 => {
+            crate::downloads::local_artist_image_source(numeric_id, image.clone())
+        }
         _ => Memo::new(move |_| image.clone()),
     };
 
     let play_action = {
         let ctx = ctx.clone();
-        let kind = kind_for_play;
+        let kind = kind.clone();
+        let id = id.clone();
         move || match kind.as_str() {
-            "album" => player::play_album(&ctx, id, None),
-            "playlist" => player::play_playlist(&ctx, id, None, false),
-            "artist" => player::play_artist(&ctx, id, None),
+            "album" => player::play_album(&ctx, numeric_id, None),
+            "playlist" => player::play_playlist(&ctx, &id, None, false),
+            "artist" => player::play_artist(&ctx, numeric_id, None),
             _ => {}
         }
     };
-    let play_action = play_action.clone();
     let on_cover_click = {
         let navigate = navigate.clone();
-        let ctx = ctx.clone();
-        let kind = kind_for_nav;
+        let kind = kind.clone();
+        let id = id.clone();
         let play_action = play_action.clone();
         move |_| {
             if click_cover_to_play {
                 play_action();
-            } else if id != 0 {
-                let _ = &ctx;
+            } else if !id.is_empty() && id != "0" {
                 navigate(&format!("/{kind}/{id}"), Default::default());
             }
         }
@@ -381,9 +380,6 @@ pub fn Cover(
         if cover_hover { "cover-hover" } else { "" }
     );
     let img_class = if is_artist { "round" } else { "" };
-    let _ = kind_for_cover;
-    let _ = image_for_img;
-    let _ = image_attr;
 
     view! {
         <div
@@ -422,11 +418,10 @@ pub fn Cover(
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct RowItem {
-    pub id: i64,
+    pub id: String,
     pub kind: String,
     pub name: String,
     pub image_url: String,
-    pub play_count: Option<i64>,
     pub sub_line: String,
     pub sub_artist_id: i64,
     pub privacy: bool,
@@ -436,18 +431,20 @@ pub struct RowItem {
 impl RowItem {
     pub fn playlist(p: &Playlist, sub_text: &str) -> Self {
         let sub_line = match sub_text {
-            "copywriter" => p.copywriter.clone().unwrap_or_default(),
-            "updateFrequency" => p.update_frequency.clone().unwrap_or_default(),
+            "copywriter" => p
+                .subtitle
+                .clone()
+                .or_else(|| p.description.clone())
+                .unwrap_or_default(),
             "creator" => format!("by {}", p.creator_name()),
-            "appleMusic" => "by Apple Music".to_string(),
+            "trackCount" => format!("{} 首歌曲", p.count()),
             _ => String::new(),
         };
         Self {
-            id: p.id,
+            id: p.id.clone(),
             kind: "playlist".to_string(),
             name: p.name.clone(),
             image_url: p.cover_or_default(512),
-            play_count: Some(p.plays()),
             sub_line,
             sub_artist_id: 0,
             privacy: p.is_private(),
@@ -472,11 +469,10 @@ impl RowItem {
             0
         };
         Self {
-            id: a.id,
+            id: a.id.to_string(),
             kind: "album".to_string(),
             name: a.name.clone(),
             image_url: a.cover_or_default(512),
-            play_count: None,
             sub_line,
             sub_artist_id,
             privacy: false,
@@ -484,13 +480,12 @@ impl RowItem {
         }
     }
 
-    pub fn artist(a: &ArtistRef) -> Self {
+    pub fn artist(a: &Artist) -> Self {
         Self {
-            id: a.id,
+            id: a.id.to_string(),
             kind: "artist".to_string(),
             name: a.name.clone(),
-            image_url: a.image(512),
-            play_count: None,
+            image_url: a.image_or_default(512),
             sub_line: String::new(),
             sub_artist_id: 0,
             privacy: false,
@@ -506,7 +501,6 @@ pub fn CoverRow(
     #[prop(optional)] column_number: u32,
     #[prop(optional, into)] gap: String,
     #[prop(optional, into)] sub_text_font_size: String,
-    #[prop(optional)] show_play_count: bool,
     #[prop(optional)] play_button_size: u32,
 ) -> impl IntoView {
     let cols = if column_number == 0 { 5 } else { column_number };
@@ -539,7 +533,6 @@ pub fn CoverRow(
             let sub_artist_id = item.sub_artist_id;
             let privacy = item.privacy;
             let explicit = item.explicit;
-            let play_count = item.play_count;
             let image_url = item.image_url.clone();
             let play_size = if play_button_size == 0 {
                 22
@@ -549,24 +542,12 @@ pub fn CoverRow(
             view! {
                 <div class="item" class:artist=item_kind == "artist">
                     <Cover
-                        id=id
+                        id=id.clone()
                         kind=item_kind.clone()
                         image_url=image_url
                         play_button_size=play_size
                     />
                     <div class="text">
-                        {if show_play_count {
-                            play_count.map(|count| view! {
-                                <div class="info play-count-line">
-                                    <span class="play-count">
-                                        <Icon name="play" />
-                                        {format_play_count(count)}
-                                    </span>
-                                </div>
-                            })
-                        } else {
-                            None
-                        }}
                         <div class="title" style=format!("font-size:{title_size};") title=name_attr>
                             {explicit.then(|| view! { <span class="explicit-symbol"><Icon name="explicit" /></span> })}
                             {privacy.then(|| view! { <span class="lock-icon"><Icon name="lock" /></span> })}
@@ -599,11 +580,11 @@ pub fn CoverRow(
 
 #[component]
 pub fn ArtistsInLine(
-    artists: Vec<ArtistRef>,
+    artists: Vec<Artist>,
     #[prop(optional, into)] exclude: String,
     #[prop(optional, into)] prefix: String,
 ) -> impl IntoView {
-    let filtered: Vec<ArtistRef> = artists
+    let filtered: Vec<Artist> = artists
         .into_iter()
         .filter(|a| exclude.is_empty() || a.name != exclude)
         .collect();
@@ -649,8 +630,8 @@ pub fn ExplicitSymbol() -> impl IntoView {
     view! { <span class="explicit-symbol"><Icon name="explicit" /></span> }
 }
 
-pub fn artists_inline_view(artists: Vec<ArtistRef>, exclude: String, prefix: String) -> AnyView {
-    let filtered: Vec<ArtistRef> = artists
+pub fn artists_inline_view(artists: Vec<Artist>, exclude: String, prefix: String) -> AnyView {
+    let filtered: Vec<Artist> = artists
         .into_iter()
         .filter(|a| exclude.is_empty() || a.name != exclude)
         .collect();
@@ -698,13 +679,12 @@ pub fn artists_inline_view(artists: Vec<ArtistRef>, exclude: String, prefix: Str
 pub fn TrackList(
     tracks: Vec<Track>,
     #[prop(optional, into)] kind: String,
-    #[prop(optional)] playlist_id: i64,
+    #[prop(optional, into)] playlist_id: String,
     #[prop(optional)] column_number: u32,
     #[prop(optional, into)] album_artist: String,
     #[prop(optional)] removable_playlist: bool,
-    #[prop(optional)] removable_cloud: bool,
     #[prop(optional, into)] source_kind: String,
-    #[prop(optional)] source_id: i64,
+    #[prop(optional, into)] source_id: String,
     #[prop(optional, into)] source_path: String,
     #[prop(default = true)] highlight_playing: bool,
     #[prop(optional)] queue_mode: bool,
@@ -733,13 +713,15 @@ pub fn TrackList(
         } else {
             source_kind.clone()
         },
-        id: if source_id != 0 {
-            source_id
+        id: if source_id.is_empty() {
+            playlist_id.clone()
         } else {
-            playlist_id
+            source_id.clone()
         },
         path: source_path.clone(),
     };
+    // An album list passes the album's id as `playlist_id`.
+    let list_album_id: i64 = playlist_id.parse().unwrap_or(0);
     let current_id =
         Memo::new(move |_| ctx.player.get().current.as_ref().map(|t| t.id).unwrap_or(0));
     let all_tracks = tracks.clone();
@@ -754,10 +736,11 @@ pub fn TrackList(
             let ctx_like = ctx.clone();
             let ctx_nav = use_navigate();
             let id = track.id;
-            let playable = track.is_playable(
-                ctx.is_account_logged_in(),
-                ctx.is_vip(),
-            );
+            let streamable = track.is_playable(true);
+            let playable = move || {
+                (streamable && ctx.account.with(|a| a.as_ref().is_some_and(|a| a.can_play)))
+                    || ctx.is_downloaded(id)
+            };
             let track_id = track.id;
             let name = track.name.clone();
             let explicit = track.explicit();
@@ -765,15 +748,17 @@ pub fn TrackList(
             let album_id = track.album_id();
             let album_name = track.album_name();
             let duration = format_duration(track.duration_ms());
-            let play_count = track.play_count;
             let artists = track.artist_refs().to_vec();
             let artists_album = track.artist_refs().to_vec();
             let config = ctx.settings;
             let alias_pref = config;
             let track_for_sub = track.clone();
             let subtitle = Memo::new(move |_| {
-                let pref = alias_pref.get().sub_title_default;
-                track_for_sub.sub_title(pref)
+                if alias_pref.get().sub_title_default {
+                    track_for_sub.sub_title()
+                } else {
+                    String::new()
+                }
             });
             let likes = ctx.liked;
             let is_liked = Memo::new(move |_| likes.get().song_ids.contains(&id));
@@ -785,27 +770,30 @@ pub fn TrackList(
             let row_kind = kind_for_rows.clone();
             let is_album = row_kind == "album";
             let is_tracklist = row_kind == "tracklist";
-            let is_cloud = row_kind == "cloudDisk";
-            let show_like = !is_tracklist && !is_cloud;
+            let show_like = !is_tracklist;
             let show_time = !is_tracklist;
             let show_album = !is_album && !is_tracklist;
             let play_queue = all_tracks.clone();
             let source_for_row = list_source.clone();
-            let refetch_playlist = play_mode_for_rows == "playlist" && playlist_id != 0;
-            let refetch_album = play_mode_for_rows == "album" && playlist_id != 0;
+            let playlist_for_play = playlist_id.clone();
+            let playlist_for_menu = playlist_id.clone();
+            let source_index = track.index;
+            let queue_position = source_index.and_then(|i| usize::try_from(i).ok()).unwrap_or(index);
+            let refetch_playlist = play_mode_for_rows == "playlist" && !playlist_id.is_empty();
+            let refetch_album = play_mode_for_rows == "album" && list_album_id != 0;
             let liked_path = source_path == "/library/liked-songs";
-            let unavailable_reason = track.reason.clone().unwrap_or_default();
+            let unavailable_reason = track.unplayable_reason();
             let play_now = {
                 let ctx_play = ctx_play.clone();
                 let source = source_for_row.clone();
                 let play_queue = play_queue.clone();
                 move || {
                     if queue_play {
-                        player::play_queued_track(&ctx_play, id);
+                        player::play_queued_track(&ctx_play, id, queue_position, queue_mode);
                     } else if refetch_playlist {
-                        player::play_playlist(&ctx_play, playlist_id, Some(id), liked_path);
+                        player::play_playlist(&ctx_play, &playlist_for_play, Some((id, source_index)), liked_path);
                     } else if refetch_album {
-                        player::play_album(&ctx_play, playlist_id, Some(id));
+                        player::play_album(&ctx_play, list_album_id, Some(id));
                     } else {
                         player::play_tracks(&ctx_play, play_queue.clone(), index, source.clone());
                     }
@@ -836,11 +824,11 @@ pub fn TrackList(
                     ev.stop_propagation();
                     let context = TrackContext {
                         source_type: menu_kind.clone(),
-                        playlist_id,
+                        playlist_id: playlist_for_menu.clone(),
                         album_artist: menu_album_artist.clone(),
                         removable_playlist: removable_playlist && menu_kind == "playlist",
-                        removable_cloud: removable_cloud && menu_kind == "cloudDisk",
-                        queue_index: if queue_mode { Some(index) } else { None },
+                        playlist_index: track.index,
+                        queue_index: queue_mode.then_some(queue_position),
                     };
                     ctx_menu.menu.set(Some(MenuState {
                         x: ev.client_x(),
@@ -872,8 +860,8 @@ pub fn TrackList(
                     class=row_class
                     class:playing=move || is_playing()
                     class:focus=move || hover.get()
-                    class:disable=move || !playable
-                    title=unavailable_reason.clone()
+                    class:disable=move || !playable()
+                    title=move || if playable() { "" } else { unavailable_reason }
                     style=row_style
                     on:mouseenter=move |_| hover.set(true)
                     on:mouseleave=move |_| hover.set(false)
@@ -891,12 +879,12 @@ pub fn TrackList(
                     })}
                     {is_album.then(|| view! {
                         <div class="no">
-                            <Show when=move || hover.get() && playable && !is_playing()>
+                            <Show when=move || hover.get() && playable() && !is_playing()>
                                 <button on:click=play_btn.clone()>
                                     <Icon name="play" class="track-play-icon".to_string() />
                                 </button>
                             </Show>
-                            <Show when=move || (!hover.get() || !playable) && !is_playing()>
+                            <Show when=move || (!hover.get() || !playable()) && !is_playing()>
                                 <span>{index + 1}</span>
                             </Show>
                             <Show when=move || is_playing()>
@@ -950,7 +938,6 @@ pub fn TrackList(
                         </div>
                     })}
                     {show_time.then(|| view! { <div class="time">{duration}</div> })}
-                    {play_count.filter(|c| *c > 0).map(|c| view! { <div class="count">{c}</div> })}
                 </div>
             }
         })
@@ -968,25 +955,19 @@ pub fn TrackList(
 pub fn DailyTracksCard() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
     let navigate = use_navigate();
-    let default_covers = [
-        "https://p2.music.126.net/0-Ybpa8FrDfRgKYCTJD8Xg==/109951164796696795.jpg",
-        "https://p2.music.126.net/QxJA2mr4hhb9DZyucIOIQw==/109951165422200291.jpg",
-        "https://p1.music.126.net/AhYP9TET8l-VSGOpWAKZXw==/109951165134386387.jpg",
-    ];
     let cover_url = move || {
         ctx.daily_tracks
             .with(|list| list.first().map(|t| t.cover_or_default(1024)))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| default_covers[0].to_string())
+            .unwrap_or_else(|| shared::DEFAULT_COVER.to_string())
     };
     let go = {
         let navigate = navigate.clone();
         let ctx = ctx.clone();
         move |_| {
-            if ctx.is_account_logged_in() {
-                navigate("/daily/songs", Default::default());
+            if ctx.is_logged_in() {
+                navigate("/daily", Default::default());
             } else {
-                navigate("/login/account", Default::default());
+                navigate("/login", Default::default());
             }
         }
     };
@@ -994,10 +975,10 @@ pub fn DailyTracksCard() -> impl IntoView {
         let ctx = ctx.clone();
         move |ev: web_sys::MouseEvent| {
             ev.stop_propagation();
-            if ctx.is_account_logged_in() {
+            if ctx.is_logged_in() {
                 player::play_daily(&ctx);
             } else {
-                ctx.toast("此操作需要登录网易云帐号");
+                ctx.toast("此操作需要登录 TIDAL 帐号");
             }
         }
     };
@@ -1032,6 +1013,8 @@ pub fn FMCard() -> impl IntoView {
     // Derive the card gradient from the current cover (upstream Vibrant).
     Effect::new(move |_| {
         let list = tracks.get();
+        let token = cover_token.get_untracked() + 1;
+        cover_token.set(token);
         let Some(track) = list.first().cloned() else {
             background.set(String::new());
             return;
@@ -1043,11 +1026,9 @@ pub fn FMCard() -> impl IntoView {
             "linear-gradient(to top left, hsl({hue}, 28%, 26%), hsl({}, 38%, 48%))",
             (hue + 40) % 360
         ));
-        let token = cover_token.get_untracked() + 1;
-        cover_token.set(token);
         spawn_local(async move {
             if let Some(palette) = crate::util::cover_palette(&cover).await {
-                if cover_token.get_untracked() == token {
+                if cover_token.try_get_untracked() == Some(token) {
                     background.set(crate::util::gradient_from_base(palette.vibrant));
                 }
             }
@@ -1124,7 +1105,7 @@ pub fn FMCard() -> impl IntoView {
 
 #[component]
 pub fn MvRow(
-    mvs: Vec<Mv>,
+    mvs: Vec<Video>,
     #[prop(optional, into)] subtitle: String,
     #[prop(optional)] without_padding: bool,
 ) -> impl IntoView {
@@ -1139,11 +1120,11 @@ pub fn MvRow(
     let rows = mvs
         .into_iter()
         .map(|mv| {
-            let id = mv.mv_id();
+            let id = mv.id;
             let title = mv.display_name();
-            let cover = mv.cover_url(464);
+            let cover = mv.cover_or_default(464);
             let artist = mv.artist();
-            let publish = mv.publish_time_text();
+            let publish = mv.publish_time.map(util::format_date_ms).unwrap_or_default();
             let subtitle = subtitle.clone();
             let navigate = navigate.clone();
             let hover = RwSignal::new(false);
@@ -1229,8 +1210,7 @@ pub fn Navbar() -> impl IntoView {
     };
     let avatar_url = move || match user.get() {
         Some(profile) => profile.avatar(512),
-        None => "https://s4.music.126.net/style/web2/img/default/default_avatar.jpg?param=60y60"
-            .to_string(),
+        None => shared::DEFAULT_AVATAR.to_string(),
     };
     let go_back = move |_| {
         if let Some(window) = web_sys::window() {
@@ -1299,10 +1279,7 @@ pub fn PlayerBar() -> impl IntoView {
     let navigate = use_navigate();
     let visible = move || {
         let p = pathname.get();
-        ctx.player.get().enabled
-            && !p.starts_with("/login")
-            && !p.starts_with("/mv")
-            && !p.starts_with("/lastfm")
+        ctx.player.get().enabled && !p.starts_with("/login") && !p.starts_with("/mv")
     };
     let body_ctx = ctx.clone();
     let nav_sv = StoredValue::new(navigate.clone());
@@ -1706,8 +1683,8 @@ pub fn ToastHost() -> impl IntoView {
 // ---------------- Context menu ----------------
 
 fn require_account(ctx: &AppCtx) -> bool {
-    if !ctx.is_account_logged_in() {
-        ctx.toast("此操作需要登录网易云帐号");
+    if !ctx.is_logged_in() {
+        ctx.toast("此操作需要登录 TIDAL 帐号");
         false
     } else {
         true
@@ -1793,7 +1770,7 @@ pub fn ContextMenuHost() -> impl IntoView {
             let navigate_items = navigate.clone();
             let items: AnyView = match menu.target.clone() {
                 MenuTarget::Navbar => {
-                    let logged_in = ctx_for_items.user.get_untracked().is_some();
+                    let logged_in = ctx_for_items.is_logged_in();
                     let c1 = ctx_for_items.clone();
                     let n1 = navigate_items.clone();
                     let c2 = ctx_for_items.clone();
@@ -1821,23 +1798,17 @@ pub fn ContextMenuHost() -> impl IntoView {
                                 }.into_any()
                             } else {
                                 let c = c3.clone();
-                                let c_logout = c3.clone();
+                                let n = n2.clone();
                                 view! {
                                     <div class="item" on:click=move |_| {
-                                        c_logout.close_menu();
+                                        c.close_menu();
                                         let confirmed = web_sys::window()
                                             .and_then(|w| w.confirm_with_message("确定要退出登录吗？").ok())
                                             .unwrap_or(false);
-                                        if !confirmed {
-                                            return;
+                                        if confirmed {
+                                            c.logout(None);
+                                            n("/", Default::default());
                                         }
-                                        let ctx2 = c.clone();
-                                        let nav_home = navigate_items.clone();
-                                        spawn_local(async move {
-                                            let _ = crate::api::logout().await;
-                                            ctx2.clear_login();
-                                            nav_home("/", Default::default());
-                                        });
                                     }>
                                         <Icon name="logout" />"登出"
                                     </div>
@@ -1846,7 +1817,7 @@ pub fn ContextMenuHost() -> impl IntoView {
                             <hr />
                             <div class="item" on:click=move |_| {
                                 c4.close_menu();
-                                open_external("https://github.com/qier222/YesPlayMusic");
+                                open_external("https://github.com/zyxisme/nypm4tidal");
                             }>
                                 <Icon name="github" />"GitHub 仓库"
                             </div>
@@ -1854,19 +1825,16 @@ pub fn ContextMenuHost() -> impl IntoView {
                     }.into_any()
                 }
                 MenuTarget::Track { track, context } => {
-                    let is_cloud = context.source_type == "cloudDisk";
                     let liked = ctx_for_items.is_liked(track.id);
                     let track_name = track.name.clone();
                     let track_artists = track.artist_names();
                     let cover = track.cover_or_default(224);
                     let track_id = track.id;
-                    let cloud_id = track.song_id.unwrap_or(track.id);
                     let remove_playlist = context.removable_playlist;
-                    let remove_cloud = context.removable_cloud;
                     let playlist_track_name = track_name.clone();
-                    let cloud_track_name = track_name.clone();
                     let undownload_name = track_name.clone();
-                    let playlist_id = context.playlist_id;
+                    let playlist_id = context.playlist_id.clone();
+                    let playlist_index = context.playlist_index;
                     let queue_index = context.queue_index;
                     let downloaded = ctx_for_items.is_downloaded(track.id);
 
@@ -1879,21 +1847,18 @@ pub fn ContextMenuHost() -> impl IntoView {
                     let c_remove_pl = ctx_for_items.clone();
                     let c_add_pl = ctx_for_items.clone();
                     let c_copy = ctx_for_items.clone();
-                    let c_remove_cloud = ctx_for_items.clone();
                     let c_download = ctx_for_items.clone();
                     let c_undownload = ctx_for_items.clone();
                     view! {
                         <>
-                            {(!is_cloud).then(|| view! {
-                                <div class="item-info">
-                                    <img src=cover loading="lazy" alt="" />
-                                    <div class="info">
-                                        <div class="title">{track_name.clone()}</div>
-                                        <div class="subtitle">{track_artists.clone()}</div>
-                                    </div>
+                            <div class="item-info">
+                                <img src=cover loading="lazy" alt="" />
+                                <div class="info">
+                                    <div class="title">{track_name.clone()}</div>
+                                    <div class="subtitle">{track_artists.clone()}</div>
                                 </div>
-                                <hr />
-                            })}
+                            </div>
+                            <hr />
                             <div class="item" on:click=move |_| {
                                 c_play.close_menu();
                                 player::play_now(&c_play, t_play.clone());
@@ -1902,13 +1867,13 @@ pub fn ContextMenuHost() -> impl IntoView {
                                 c_queue.close_menu();
                                 player::add_to_play_next(&c_queue, track_id);
                             }>"添加到队列"</div>
-                            {(!is_cloud && !downloaded).then(|| view! {
+                            {(!downloaded).then(|| view! {
                                 <div class="item" on:click=move |_| {
                                     c_download.close_menu();
                                     crate::downloads::start_download(&c_download, track_id);
                                 }>"下载"</div>
                             })}
-                            {(!is_cloud && downloaded).then(|| view! {
+                            {(downloaded).then(|| view! {
                                 <div class="item" on:click=move |_| {
                                     c_undownload.close_menu();
                                     if crate::downloads::confirm_remove_download(&undownload_name) {
@@ -1925,20 +1890,20 @@ pub fn ContextMenuHost() -> impl IntoView {
                                     }>"从队列删除"</div>
                                 }
                             })}
-                            {(!is_cloud).then(|| view! { <hr /> })}
-                            {(!is_cloud && !liked).then(|| view! {
+                            <hr />
+                            {(!liked).then(|| view! {
                                 <div class="item" on:click=move |_| {
                                     c_like_on.close_menu();
                                     player::toggle_like(&c_like_on, track_id);
                                 }>"添加到我喜欢的音乐"</div>
                             })}
-                            {(!is_cloud && liked).then(|| view! {
+                            {(liked).then(|| view! {
                                 <div class="item" on:click=move |_| {
                                     c_like_off.close_menu();
                                     player::toggle_like(&c_like_off, track_id);
                                 }>"从喜欢的音乐中删除"</div>
                             })}
-                            {remove_playlist.then(|| view! {
+                            {(remove_playlist && playlist_index.is_some()).then(|| view! {
                                 <div class="item" on:click=move |_| {
                                     c_remove_pl.close_menu();
                                     let confirmed = web_sys::window()
@@ -1952,9 +1917,16 @@ pub fn ContextMenuHost() -> impl IntoView {
                                     if !confirmed {
                                         return;
                                     }
+                                    let Some(playlist_index) = playlist_index else {
+                                        return;
+                                    };
                                     let ctx2 = c_remove_pl.clone();
+                                    let playlist_id = playlist_id.clone();
+                                    let epoch = ctx2.session_epoch.get_untracked();
                                     spawn_local(async move {
-                                        match crate::api::playlist_tracks_op("del", playlist_id, track_id).await {
+                                        let result = crate::api::playlist_remove_tracks(&playlist_id, playlist_index, track_id).await;
+                                        if !ctx2.session_active(epoch) { return; }
+                                        match result {
                                             Ok(_) => {
                                                 ctx2.toast("已从歌单中删除");
                                                 ctx2.reload_bump.update(|n| *n += 1);
@@ -1964,7 +1936,7 @@ pub fn ContextMenuHost() -> impl IntoView {
                                     });
                                 }>"从歌单中删除"</div>
                             })}
-                            {(!is_cloud).then(|| view! {
+                            {view! {
                                 <div class="item" on:click=move |_| {
                                     c_add_pl.close_menu();
                                     if !require_account(&c_add_pl) {
@@ -1975,46 +1947,23 @@ pub fn ContextMenuHost() -> impl IntoView {
                                         m.add_track_playlist_show = true;
                                     });
                                 }>"添加到歌单"</div>
-                            })}
-                            {(!is_cloud).then(|| view! {
+                            }}
+                            {view! {
                                 <div class="item" on:click=move |_| {
                                     c_copy.close_menu();
                                     toast_copy_result(
                                         c_copy.clone(),
-                                        format!("https://music.163.com/song?id={track_id}"),
+                                        format!("https://tidal.com/browse/track/{track_id}"),
                                     );
                                 }>"复制链接"</div>
-                            })}
-                            {remove_cloud.then(|| view! {
-                                <div class="item" on:click=move |_| {
-                                    c_remove_cloud.close_menu();
-                                    let confirmed = web_sys::window()
-                                        .and_then(|w| {
-                                            w.confirm_with_message(&format!(
-                                                "确定要从云盘删除 {cloud_track_name}？"
-                                            ))
-                                            .ok()
-                                        })
-                                        .unwrap_or(false);
-                                    if !confirmed {
-                                        return;
-                                    }
-                                    let ctx2 = c_remove_cloud.clone();
-                                    spawn_local(async move {
-                                        match crate::api::delete_cloud(cloud_id).await {
-                                            Ok(_) => {
-                                                ctx2.toast("已将此歌曲从云盘删除");
-                                                ctx2.reload_bump.update(|n| *n += 1);
-                                            }
-                                            Err(e) => ctx2.toast(format!("删除失败：{e}")),
-                                        }
-                                    });
-                                }>"从云盘中删除"</div>
-                            })}
+                            }}
                         </>
                     }.into_any()
                 }
                 MenuTarget::Playlist { id, name: menu_playlist_name, subscribed, is_own } => {
+                    let playlist_path = format!("/playlist/{id}");
+                    let id_sub = id.clone();
+                    let id_del = id;
                     let c_sub = ctx_for_items.clone();
                     let c_search = ctx_for_items.clone();
                     let n_search = navigate_items.clone();
@@ -2028,10 +1977,17 @@ pub fn ContextMenuHost() -> impl IntoView {
                                     return;
                                 }
                                 let ctx2 = c_sub.clone();
+                                let id = id_sub.clone();
+                                let epoch = ctx2.session_epoch.get_untracked();
                                 spawn_local(async move {
-                                    match crate::api::subscribe_playlist(id, !subscribed).await {
+                                    let result = crate::api::subscribe_playlist(&id, !subscribed).await;
+                                    if !ctx2.session_active(epoch) { return; }
+                                    match result {
                                         Ok(_) => {
-                                            ctx2.toast(if subscribed { "已从音乐库删除" } else { "已保存到音乐库" });
+                                            ctx2.update_membership(|ids| &mut ids.playlists, id, !subscribed);
+                                            ctx2.toast(if subscribed {
+                                                "已从音乐库删除"
+                                            } else { "已保存到音乐库" });
                                             ctx2.reload_bump.update(|n| *n += 1);
                                         }
                                         Err(e) => ctx2.toast(format!("操作失败：{e}")),
@@ -2043,11 +1999,11 @@ pub fn ContextMenuHost() -> impl IntoView {
                                 let loc = web_sys::window().map(|w| w.location());
                                 let path = loc.as_ref().and_then(|l| l.pathname().ok()).unwrap_or_default();
                                 let search = loc.as_ref().and_then(|l| l.search().ok()).unwrap_or_default();
-                                let is_open = path == format!("/playlist/{id}") && search.contains("search=1");
+                                let is_open = path == playlist_path && search.contains("search=1");
                                 if is_open {
-                                    n_search(&format!("/playlist/{id}"), Default::default());
+                                    n_search(&playlist_path, Default::default());
                                 } else {
-                                    n_search(&format!("/playlist/{id}?search=1"), Default::default());
+                                    n_search(&format!("{playlist_path}?search=1"), Default::default());
                                 }
                             }>"歌单内搜索"</div>
                             {is_own.then(|| view! {
@@ -2075,8 +2031,12 @@ pub fn ContextMenuHost() -> impl IntoView {
                                         return;
                                     }
                                     let ctx2 = c_del.clone();
+                                    let id = id_del.clone();
+                                    let epoch = ctx2.session_epoch.get_untracked();
                                     spawn_local(async move {
-                                        match crate::api::delete_playlist(id).await {
+                                        let result = crate::api::delete_playlist(&id).await;
+                                        if !ctx2.session_active(epoch) { return; }
+                                        match result {
                                             Ok(_) => {
                                                 ctx2.toast(format!(
                                                     "已删除歌单 {playlist_name}"
@@ -2108,10 +2068,16 @@ pub fn ContextMenuHost() -> impl IntoView {
                                     return;
                                 }
                                 let ctx2 = c_sub.clone();
+                                let epoch = ctx2.session_epoch.get_untracked();
                                 spawn_local(async move {
-                                    match crate::api::like_album(id, !subscribed).await {
+                                    let result = crate::api::like_album(id, !subscribed).await;
+                                    if !ctx2.session_active(epoch) { return; }
+                                    match result {
                                         Ok(_) => {
-                                            ctx2.toast(if subscribed { "已从音乐库删除" } else { "已保存到音乐库" });
+                                            ctx2.update_membership(|ids| &mut ids.albums, id, !subscribed);
+                                            ctx2.toast(if subscribed {
+                                                "已从音乐库删除"
+                                            } else { "已保存到音乐库" });
                                             ctx2.reload_bump.update(|n| *n += 1);
                                         }
                                         Err(e) => ctx2.toast(format!("操作失败：{e}")),
@@ -2120,11 +2086,11 @@ pub fn ContextMenuHost() -> impl IntoView {
                             }>{if subscribed { "从音乐库删除" } else { "保存到音乐库" }}</div>
                             <div class="item" on:click=move |_| {
                                 c_copy.close_menu();
-                                toast_copy_result(c_copy.clone(), format!("https://music.163.com/#/album?id={id}"));
+                                toast_copy_result(c_copy.clone(), format!("https://tidal.com/browse/album/{id}"));
                             }>"复制链接"</div>
                             <div class="item" on:click=move |_| {
                                 c_open.close_menu();
-                                open_external(&format!("https://music.163.com/#/album?id={id}"));
+                                open_external(&format!("https://tidal.com/browse/album/{id}"));
                             }>"在浏览器中打开"</div>
                         </>
                     }.into_any()
@@ -2136,11 +2102,11 @@ pub fn ContextMenuHost() -> impl IntoView {
                         <>
                             <div class="item" on:click=move |_| {
                                 c_copy.close_menu();
-                                toast_copy_result(c_copy.clone(), format!("https://music.163.com/#/artist?id={id}"));
+                                toast_copy_result(c_copy.clone(), format!("https://tidal.com/browse/artist/{id}"));
                             }>"复制链接"</div>
                             <div class="item" on:click=move |_| {
                                 c_open.close_menu();
-                                open_external(&format!("https://music.163.com/#/artist?id={id}"));
+                                open_external(&format!("https://tidal.com/browse/artist/{id}"));
                             }>"在浏览器中打开"</div>
                         </>
                     }.into_any()
@@ -2152,32 +2118,23 @@ pub fn ContextMenuHost() -> impl IntoView {
                         <>
                             <div class="item" on:click=move |_| {
                                 c_copy.close_menu();
-                                toast_copy_result(c_copy.clone(), format!("https://music.163.com/#/mv?id={id}"));
+                                toast_copy_result(c_copy.clone(), format!("https://tidal.com/browse/video/{id}"));
                             }>"复制链接"</div>
                             <div class="item" on:click=move |_| {
                                 c_open.close_menu();
-                                open_external(&format!("https://music.163.com/#/mv?id={id}"));
+                                open_external(&format!("https://tidal.com/browse/video/{id}"));
                             }>"在浏览器中打开"</div>
                         </>
                     }.into_any()
                 }
-                MenuTarget::Lyric { text, translation } => {
+                MenuTarget::Lyric { text } => {
                     let c_copy = ctx_for_items.clone();
-                    let c_copy_t = ctx_for_items.clone();
-                    let text2 = text.clone();
-                    let trans2 = translation.clone();
                     view! {
                         <>
                             <div class="item" on:click=move |_| {
                                 c_copy.close_menu();
                                 toast_copy_result(c_copy.clone(), text.clone());
                             }>"复制歌词"</div>
-                            {(!translation.is_empty()).then(|| view! {
-                                <div class="item" on:click=move |_| {
-                                    c_copy_t.close_menu();
-                                    toast_copy_result(c_copy_t.clone(), format!("{text2} {trans2}"));
-                                }>"复制歌词（含翻译）"</div>
-                            })}
                         </>
                     }.into_any()
                 }
@@ -2209,14 +2166,12 @@ pub fn ModalsHost() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
     let own_playlists = RwSignal::new(Vec::<Playlist>::new());
     let new_title = RwSignal::new(String::new());
-    let new_private = RwSignal::new(false);
     let was_new_open = RwSignal::new(false);
 
     Effect::new(move |_| {
         let open = ctx.modals.get().new_playlist_show;
         if open && !was_new_open.get_untracked() {
             new_title.set(String::new());
-            new_private.set(false);
         }
         was_new_open.set(open);
     });
@@ -2225,29 +2180,20 @@ pub fn ModalsHost() -> impl IntoView {
     let ctx_fetch = ctx.clone();
     Effect::new(move |_| {
         let modals = ctx_fetch.modals.get();
+        own_playlists.set(Vec::new());
         if modals.add_track_playlist_show {
             let ctx2 = ctx_fetch.clone();
+            let epoch = ctx2.session_epoch.get_untracked();
             spawn_local(async move {
                 let Some(user) = ctx2.user.get_untracked() else {
                     return;
                 };
-                if let Ok(list) = crate::api::fetch_user_playlists(user.user_id).await {
-                    let mut liked_id = ctx2.liked.get_untracked().liked_playlist_id;
-                    if liked_id == 0 {
-                        liked_id = list
-                            .iter()
-                            .find(|p| p.special_type == Some(5))
-                            .map(|p| p.id)
-                            .or_else(|| list.first().map(|p| p.id))
-                            .unwrap_or(0);
-                        if liked_id != 0 {
-                            ctx2.liked.update(|l| l.liked_playlist_id = liked_id);
-                            ctx2.persist_data();
-                        }
-                    }
-                    let own: Vec<Playlist> = list
+                if let Ok(page) = crate::api::fetch_all_user_playlists().await
+                    && ctx2.session_active(epoch)
+                {
+                    let own: Vec<Playlist> = page
                         .into_iter()
-                        .filter(|p| p.creator_id() == user.user_id && p.id != liked_id)
+                        .filter(|p| p.creator_id() == user.id)
                         .collect();
                     own_playlists.set(own);
                 }
@@ -2267,7 +2213,7 @@ pub fn ModalsHost() -> impl IntoView {
                 let rows = playlists
                     .into_iter()
                     .map(|playlist| {
-                        let id = playlist.id;
+                        let id = playlist.id.clone();
                         let name = playlist.name.clone();
                         let cover = playlist.cover_or_default(224);
                         let count = playlist.count();
@@ -2275,8 +2221,12 @@ pub fn ModalsHost() -> impl IntoView {
                         view! {
                             <div class="playlist" on:click=move |_| {
                                 let ctx2 = c_click.clone();
+                                let id = id.clone();
+                                let epoch = ctx2.session_epoch.get_untracked();
                                 spawn_local(async move {
-                                    match crate::api::playlist_tracks_op("add", id, selected_track).await {
+                                    let result = crate::api::playlist_add_tracks(&id, &[selected_track]).await;
+                                    if !ctx2.session_active(epoch) { return; }
+                                    match result {
                                         Ok(_) => {
                                             ctx2.modals.update(|m| m.add_track_playlist_show = false);
                                             ctx2.toast("已添加到歌单");
@@ -2311,7 +2261,6 @@ pub fn ModalsHost() -> impl IntoView {
                                         m.new_playlist_show = true;
                                     });
                                     new_title.set(String::new());
-                                    new_private.set(false);
                                 }>
                                     <Icon name="plus" />"新建歌单"
                                 </div>
@@ -2346,15 +2295,6 @@ pub fn ModalsHost() -> impl IntoView {
                                     prop:value=new_title
                                     on:input=move |ev| new_title.set(event_target_value(&ev))
                                 />
-                                <div class="checkbox">
-                                    <input
-                                        id="checkbox-private"
-                                        type="checkbox"
-                                        prop:checked=new_private
-                                        on:change=move |ev| new_private.set(event_target_checked(&ev))
-                                    />
-                                    <label for="checkbox-private">"设置为隐私歌单"</label>
-                                </div>
                             </div>
                             <div class="footer">
                                 <button class="primary block" on:click=move |_| {
@@ -2363,14 +2303,14 @@ pub fn ModalsHost() -> impl IntoView {
                                         c_create.toast("请输入歌单标题");
                                         return;
                                     }
-                                    let private = new_private.get_untracked();
                                     let ctx2 = c_create.clone();
+                                    let epoch = ctx2.session_epoch.get_untracked();
                                     spawn_local(async move {
-                                        match crate::api::create_playlist(title.trim(), private).await {
-                                            Ok(pid) => {
-                                                if after_add != 0 && pid != 0 {
-                                                    let _ = crate::api::playlist_tracks_op("add", pid, after_add).await;
-                                                }
+                                        let ids = (after_add > 0).then_some(after_add);
+                                        let result = crate::api::create_playlist(title.trim(), ids.as_slice()).await;
+                                        if !ctx2.session_active(epoch) { return; }
+                                        match result {
+                                            Ok(_) => {
                                                 ctx2.toast("成功创建歌单");
                                                 ctx2.modals.update(|m| {
                                                     m.new_playlist_show = false;

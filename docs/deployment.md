@@ -1,124 +1,90 @@
-# 部署说明
+# nypm4tidal 部署说明
 
-## 1. 直接运行静态二进制
+一个实例的所有浏览器共用服务端的 TIDAL 登录。默认只监听本机；若需多账号隔离，请使用独立进程、数据目录和站点来源。**不要把服务直接暴露到公网。** 反向代理需要覆盖整个站点（包括 `/api`），并在允许访问前完成身份验证。
 
-```bash
-cargo xtask dist
-sudo install -m755 target/x86_64-unknown-linux-musl/release/neoypm /usr/local/bin/neoypm
-sudo mkdir -p /var/lib/neoypm
-sudo NEOYPM_DATA_DIR=/var/lib/neoypm NEOYPM_PORT=3000 /usr/local/bin/neoypm
-```
-
-二进制内嵌前端与 API，除了可写的数据目录外不依赖任何文件。可用 `ldd` 验证：
+## 1. 运行
 
 ```bash
-ldd target/x86_64-unknown-linux-musl/release/neoypm
-# 预期输出：not a dynamic executable
+./nypm4tidal --host 127.0.0.1 --port 3000 --data-dir ./data
 ```
 
-### systemd 示例
+`GET /api/health` 返回服务名、版本和运行状态。该检查不访问上游，不表示账号已经授权。服务启动时会尝试预热匿名目录访问；首次加载需要能连接 TIDAL。
+
+### systemd
+
+将二进制安装到 `/usr/local/bin/nypm4tidal` 后使用以下单元。可选环境文件由管理员单独维护，不提交到源码库。
 
 ```ini
 [Unit]
-Description=NeoYPM (Rust)
+Description=nypm4tidal
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/neoypm
-Environment=NEOYPM_PORT=3000
-Environment=NEOYPM_DATA_DIR=/var/lib/neoypm
-Environment=RUST_LOG=info,reqwest=warn
+ExecStart=/usr/local/bin/nypm4tidal
+Environment=NYPMTIDAL_DATA_DIR=/var/lib/nypm4tidal
+EnvironmentFile=-/etc/nypm4tidal.env
 Restart=on-failure
 DynamicUser=true
-StateDirectory=neoypm
+StateDirectory=nypm4tidal
+StateDirectoryMode=0700
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-## 2. Docker（scratch 镜像）
+### Docker
 
-仓库自带 `Dockerfile`，直接拷贝已构建的 musl 二进制到 `scratch`：
+在 Linux x86_64 上先构建静态版。镜像使用 `scratch`，容器内监听所有接口，示例只发布到宿主机回环地址。
 
 ```bash
 cargo xtask dist
-docker build -t neoypm-rust .
-docker run --rm -p 3000:3000 -v neoypm-data:/data neoypm-rust
+docker build -t nypm4tidal .
+docker run --rm -p 127.0.0.1:3000:3000 -v nypm4tidal-data:/data nypm4tidal
 ```
 
-## 3. 原生 HTTPS 与反向代理
-
-### 原生 HTTPS
-
-服务内置 rustls（纯 Rust，无 OpenSSL 依赖），提供证书与私钥即可直接以 HTTPS 启动，支持 ALPN 与 HTTP/2：
-
-```bash
-neoypm --host 0.0.0.0 --port 3443 \
-  --tls-cert /etc/neoypm/fullchain.pem \
-  --tls-key /etc/neoypm/privkey.pem
-```
-
-也可通过环境变量 `NEOYPM_TLS_CERT` / `NEOYPM_TLS_KEY` 配置。证书链与私钥均为 PEM 格式，支持 RSA/ECDSA/Ed25519 密钥（PKCS#1/PKCS#8/SEC1）；两个参数必须同时提供。
-
-systemd 示例：
-
-```ini
-ExecStart=/usr/local/bin/neoypm --port 3443
-Environment=NEOYPM_TLS_CERT=/etc/neoypm/fullchain.pem
-Environment=NEOYPM_TLS_KEY=/etc/neoypm/privkey.pem
-```
-
-> ACME 证书（如 Let's Encrypt）到期后需重启服务或重载进程，使新证书生效。
-
-### 反向代理（可选）
-
-- 也可通过 Nginx/Caddy 将 HTTPS 终止后转发到本服务的明文 HTTP 端口。
-- 同源部署时无需 CORS 配置。浏览器在 HTTPS 下更可靠地保存 Cookie，并允许 PWA Service Worker。
-- 如需跨域访问 API，可将前端与 API 分别部署；但本项目默认推荐同源融合部署。
-
-Nginx 片段：
-
-```nginx
-server {
-    listen 443 ssl http2;
-    server_name music.example.com;
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-```
-
-## 4. 配置项
+## 2. 配置
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
-| `--port` | `NEOYPM_PORT` / `PORT` | `3000` | 监听端口 |
-| `--host` | `NEOYPM_HOST` | `0.0.0.0` | 监听地址 |
-| `--data-dir` | `NEOYPM_DATA_DIR` | `./data` | 保存 `anonymous_token` 与 `device_id` |
-| `--no-bootstrap` | `NEOYPM_NO_BOOTSTRAP` | 关 | 启动时不注册匿名 token（离线/测试用） |
-| `--allow-client-overrides` | `NEOYPM_ALLOW_CLIENT_OVERRIDES` | 关 | 允许 query 指定 `domain`/`proxy`，默认禁用 |
-| `--dist-dir` | `NEOYPM_DIST_DIR` | 内嵌 | 开发时从目录读取前端静态文件 |
-| `--tls-cert` | `NEOYPM_TLS_CERT` | 无 | PEM 证书链；与 `--tls-key` 同时提供时启用原生 HTTPS |
-| `--tls-key` | `NEOYPM_TLS_KEY` | 无 | PEM 私钥文件 |
+| `--port` | `NYPMTIDAL_PORT` / `PORT` | `3000` | 命令行优先，其次是应用专用变量 |
+| `--host` | `NYPMTIDAL_HOST` | `127.0.0.1` | 监听地址 |
+| `--data-dir` | `NYPMTIDAL_DATA_DIR` | `./data` | 持久化登录及待完成的授权 |
+| `--dist-dir` | `NYPMTIDAL_DIST_DIR` | 发布版内嵌 | 开发时从磁盘读取前端 |
+| `--tls-cert` | `NYPMTIDAL_TLS_CERT` | 无 | PEM 证书链 |
+| `--tls-key` | `NYPMTIDAL_TLS_KEY` | 无 | PEM 私钥，必须与证书同时提供 |
 
-其他环境变量：
+TIDAL 配置通过进程环境变量传入：
 
-- `NETEASE_COOKIE`：在客户端未携带 Cookie 时使用的兜底网易云 Cookie。
-- `RUST_LOG`：日志过滤规则，默认 `info,reqwest=warn`。
+- `NYPMTIDAL_COUNTRY_CODE`：匿名目录所用的两位地区代码，默认 `US`。登录后的内容受账号所在地区和权限约束。
+- `NYPMTIDAL_CLIENT_ID`、`NYPMTIDAL_CLIENT_SECRET`：在 [TIDAL 开发者平台](https://developer.tidal.com/) 注册的应用配置。未配置 ID 时，官方登录入口提示不可用。
+- `NYPMTIDAL_REDIRECT_URI`：官方登录完整回调地址，例如 `https://music.example.com/api/auth/callback`，必须与开发者平台登记的值一致。留空时根据请求的协议和 Host 生成。反向代理部署建议显式设置。
+- `NYPMTIDAL_SCOPES`：官方 OAuth 权限，以空格分隔，默认 `collection.read playlists.read search.read user.read`。请按应用获准的权限设置。
+- `NYPMTIDAL_LEGACY_CLIENT_ID`、`NYPMTIDAL_LEGACY_CLIENT_SECRET`：设备码登录客户端配置。`NYPMTIDAL_LEGACY_PKCE_CLIENT_ID`、`NYPMTIDAL_LEGACY_PKCE_CLIENT_SECRET`：Hi-Res 登录客户端配置。两者和官方开发者应用是独立的授权方式。
+- `RUST_LOG`：日志过滤，默认 `info,reqwest=warn`。
 
-## 5. 安全说明
+## 3. HTTPS 与反向代理
 
-- 默认**禁止**客户端通过 `domain` / `proxy` 查询参数改变上游地址或使用代理，避免 SSRF 与开放代理。
-- 登录态保存在浏览器 Cookie（由服务端从网易云 `Set-Cookie` 清洗 `Domain` 后转发），也可由前端根据登录响应 `body.cookie` 写入 `MUSIC_U`。
-- 对外暴露服务时建议放在 HTTPS 与限流/鉴权网关之后，并限制 `/api/scrobble`、写操作类接口的滥用。
-- 匿名 token 与设备 ID 属于低敏感状态数据，可挂载临时卷；删除后会自动重新生成。
+内置 rustls，支持 ALPN 和 HTTP/2。更新证书后重启进程：
 
-## 6. 升级与数据兼容
+```bash
+./nypm4tidal --port 3443 --tls-cert fullchain.pem --tls-key privkey.pem
+```
 
-- 前端 localStorage 使用 `neoypm.settings` / `neoypm.player`；首次启动会尝试从旧 YesPlayMusic 的 `settings` 字段迁移主题与音质设置。
-- API 与前端均在二进制内，升级只需替换可执行文件并重启。
+也可以在已有鉴权和 TLS 配置的 Nginx 站点中同源转发。代理应覆盖客户端提供的转发头，不要缓存 `/api` 响应、OAuth 查询参数或带授权信息的媒体地址。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+}
+```
+
+## 4. 数据与升级
+
+- `sessions.json` 和 `pending-logins.json` 包含敏感授权数据。限制目录访问权限，不要将它们放在静态文件目录、版本控制或公开备份中。升级时保留数据目录，替换可执行文件并重启即可。
+- `nypm4tidal.settings` 与 `nypm4tidal.player` 属于浏览器 localStorage；离线内容属于当前来源的 `nypm4tidal` IndexedDB。切换协议、域名或端口后，浏览器不会共享这些数据。退出服务端账号不会自动清理本地下载。
+- Service Worker 需要 HTTPS 或受信任的本机来源，仅管理应用静态资源，不保存 API 响应。浏览器清理站点数据或存储空间不足仍有可能丢失本地内容。

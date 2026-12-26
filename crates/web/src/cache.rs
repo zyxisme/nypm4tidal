@@ -1,11 +1,11 @@
 //! Client-side "download" cache backed by IndexedDB.
 //!
 //! Stores audio files plus song metadata, lyrics and cover art so playback
-//! works offline and does not re-hit the NetEase CDN. The database name is a
-//! fixed constant (`neoypm`) with no build version baked in: app upgrades do
+//! works offline and does not re-hit TIDAL. The database name is a fixed
+//! constant (`nypm4tidal`) with no build version baked in: app upgrades do
 //! not delete user downloads, mirroring native client behaviour.
 //!
-//! The service worker only evicts its own Cache Storage (`neoypm-shell-*`)
+//! The service worker only evicts its own Cache Storage (`nypm4tidal-shell-*`)
 //! on activate; IndexedDB is a separate storage area and is never touched.
 
 use std::cell::RefCell;
@@ -17,15 +17,9 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::IdbTransactionMode;
 
-pub const DB_NAME: &str = "neoypm";
+pub const DB_NAME: &str = "nypm4tidal";
 /// Bumped only for schema migrations; never to invalidate downloads.
-///
-/// History:
-/// - 1: `audio`, `meta`, `lyrics`, `covers`
-/// - 2: adds `tasks` (unfinished download queue) and `images` (artist
-///   avatars). The migration only creates stores that are missing; records
-///   in existing stores are never rewritten or deleted.
-pub const DB_VERSION: u32 = 2;
+pub const DB_VERSION: u32 = 1;
 /// Object store holding raw audio bytes keyed by song id.
 pub const STORE_AUDIO: &str = "audio";
 /// Object store holding [`SongMeta`] JSON keyed by song id.
@@ -59,11 +53,16 @@ pub struct SongMeta {
     pub artists: String,
     pub album: String,
     pub album_id: i64,
-    /// Original CDN URL (informational; playback uses the cached bytes).
-    pub url: String,
-    /// Cached bitrate in kbps.
-    pub br: u32,
+    /// Quality as the download list shows it: `FLAC`, `Hi-Res`, `AAC 320k`.
+    pub quality: String,
+    /// Bit depth and sample rate in Hz of lossless downloads.
+    #[serde(default)]
+    pub bit_depth: Option<u32>,
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
     pub size: u64,
+    /// Container: `FLAC` (one FLAC file) or `M4A` (AAC, and the segmented
+    /// FLAC / Hi-Res streams, which are fragmented MP4).
     pub format: String,
     /// Epoch milliseconds when the download completed.
     pub downloaded_at: u64,
@@ -76,8 +75,7 @@ pub struct SongMeta {
     #[serde(default)]
     pub track: shared::Track,
     /// Album details captured at download time (release date, description,
-    /// company) so the album page can be opened offline. Absent for records
-    /// written before this was stored.
+    /// label) so the album page can be opened offline.
     #[serde(default)]
     pub album_info: Option<shared::Album>,
 }
@@ -98,15 +96,12 @@ impl SongMeta {
         }
     }
 
-    /// `320kbps` / `FLAC` style quality label.
+    /// `AAC 320k` / `FLAC` / `Hi-Res` style quality label.
     pub fn quality_label(&self) -> String {
-        let format = self.format.to_uppercase();
-        if format.contains("FLAC") {
-            "FLAC".to_string()
-        } else if self.br > 0 {
-            format!("{}kbps", self.br)
+        if self.quality.is_empty() {
+            self.format.to_uppercase()
         } else {
-            format
+            self.quality.clone()
         }
     }
 
@@ -252,7 +247,7 @@ async fn open_db() -> Result<Rc<web_sys::IdbDatabase>, String> {
                     }
                     let _ = db.create_object_store(name);
                 }
-                // Nothing else: upgrading from v1 to v2 must leave every
+                // Nothing else: an upgrade must leave every
                 // existing download byte-for-byte intact. If an exception
                 // were thrown here the whole upgrade transaction would abort
                 // and the open would fail, so failures are ignored above and
@@ -482,28 +477,8 @@ pub async fn list_downloads() -> Result<Vec<SongMeta>, String> {
     Ok(list)
 }
 
-/// Fill in what older record versions did not store, in memory only.
+/// Fill in what a record may not have stored, in memory only.
 fn normalize_meta(meta: &mut SongMeta) {
-    // Records written before the `track` field existed carry only the
-    // flattened fields; rebuild enough of the track from them so the
-    // download stays playable after an upgrade.
-    if meta.track.id == 0 {
-        meta.track.id = meta.id;
-        meta.track.name = meta.name.clone();
-        if !meta.artists.is_empty() {
-            meta.track.ar = vec![shared::ArtistRef {
-                name: meta.artists.clone(),
-                ..Default::default()
-            }];
-        }
-        if meta.album_id != 0 {
-            meta.track.al = Some(shared::AlbumRef {
-                id: meta.album_id,
-                name: meta.album.clone(),
-                ..Default::default()
-            });
-        }
-    }
     if meta.artist_ids.is_empty() {
         meta.artist_ids = meta.track.artist_ids();
     }

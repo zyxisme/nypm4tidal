@@ -5,8 +5,11 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::{Deserialize, Serialize};
-use shared::{ArtistRef, CloudTrack, Mv, PlayRecordItem, Playlist, Track, UserProfile};
+use shared::{Artist, LikedIds, Playlist, Track, UserProfile, Video};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Pseudo playlist id of the user's liked tracks on the library page.
+pub const LIKED_PLAYLIST_ID: &str = "liked";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 pub enum RepeatMode {
@@ -31,7 +34,7 @@ pub struct PlaylistSource {
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
-    pub id: i64,
+    pub id: String,
     #[serde(default)]
     pub path: String,
 }
@@ -48,6 +51,9 @@ pub struct PlayerUi {
     pub shuffled_list: Vec<i64>,
     #[serde(default)]
     pub shuffled_index: usize,
+    /// Original queue index of each shuffled occurrence, including repeats.
+    #[serde(default)]
+    pub shuffled_positions: Vec<usize>,
     #[serde(default)]
     pub play_next_list: Vec<i64>,
     #[serde(default)]
@@ -90,6 +96,7 @@ impl Default for PlayerUi {
             index: 0,
             shuffled_list: Vec::new(),
             shuffled_index: 0,
+            shuffled_positions: Vec::new(),
             play_next_list: Vec::new(),
             playing: false,
             loading: false,
@@ -128,6 +135,13 @@ impl PlayerUi {
     pub fn set_active_index(&mut self, index: usize) {
         if self.shuffle && !self.shuffled_list.is_empty() {
             self.shuffled_index = index;
+            if let Some(original) = self.shuffled_positions.get(index) {
+                self.index = *original;
+            } else if let Some(id) = self.shuffled_list.get(index)
+                && let Some(original) = self.list.iter().position(|item| item == id)
+            {
+                self.index = original;
+            }
         } else {
             self.index = index;
         }
@@ -143,8 +157,7 @@ pub struct Settings {
     pub appearance: String,
     #[serde(default = "default_theme_color")]
     pub theme_color: String,
-    #[serde(default = "default_music_language")]
-    pub music_language: String,
+    /// Playback quality: `low`, `high`, `lossless` or `hires`.
     #[serde(default = "default_quality")]
     pub music_quality: String,
     /// Quality used when downloading songs for offline playback.
@@ -152,26 +165,24 @@ pub struct Settings {
     pub download_quality: String,
     #[serde(default = "default_lyric_font_size")]
     pub lyric_font_size: u32,
-    #[serde(default = "default_true")]
-    pub show_playlists_by_apple_music: bool,
     #[serde(default)]
     pub sub_title_default: bool,
     #[serde(default)]
     pub enable_reversed_mode: bool,
     #[serde(default)]
     pub nyancat_style: bool,
-    #[serde(default = "default_true")]
-    pub show_lyrics_translation: bool,
     #[serde(default = "default_lyrics_background")]
     pub lyrics_background: String,
     #[serde(default)]
     pub show_lyrics_time: bool,
-    #[serde(default = "default_enabled_categories")]
+    /// Explore categories (page paths) that are switched on; empty means
+    /// the default selection.
+    #[serde(default)]
     pub enabled_playlist_categories: Vec<String>,
     #[serde(default = "default_volume")]
     pub volume: f64,
     /// Client-side download cache (audio + metadata + lyrics in IndexedDB).
-    #[serde(default = "default_true", rename = "cacheEnabled")]
+    #[serde(default = "default_true")]
     pub cache_enabled: bool,
 }
 
@@ -184,11 +195,8 @@ fn default_appearance() -> String {
 fn default_theme_color() -> String {
     "default".to_string()
 }
-fn default_music_language() -> String {
-    "all".to_string()
-}
 fn default_quality() -> String {
-    "320000".to_string()
+    "high".to_string()
 }
 fn default_lyric_font_size() -> u32 {
     28
@@ -199,13 +207,6 @@ fn default_true() -> bool {
 fn default_lyrics_background() -> String {
     "on".to_string()
 }
-fn default_enabled_categories() -> Vec<String> {
-    playlist_categories()
-        .iter()
-        .filter(|c| c.enabled)
-        .map(|c| c.name.to_string())
-        .collect()
-}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -213,512 +214,69 @@ impl Default for Settings {
             lang: default_lang(),
             appearance: default_appearance(),
             theme_color: default_theme_color(),
-            music_language: default_music_language(),
             music_quality: default_quality(),
             download_quality: default_quality(),
             lyric_font_size: default_lyric_font_size(),
-            show_playlists_by_apple_music: true,
             sub_title_default: false,
             enable_reversed_mode: false,
             nyancat_style: false,
-            show_lyrics_translation: true,
             lyrics_background: default_lyrics_background(),
             show_lyrics_time: false,
-            enabled_playlist_categories: default_enabled_categories(),
+            enabled_playlist_categories: Vec::new(),
             volume: default_volume(),
             cache_enabled: true,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// One entry of the explore page's category list: an editorial page.
+#[derive(Clone, PartialEq, Debug)]
 pub struct PlaylistCategory {
-    pub name: &'static str,
-    pub big_cat: &'static str,
-    pub enabled: bool,
+    pub name: String,
+    /// Editorial page the category lists, e.g. `pages/genre_pop`.
+    pub path: String,
+    /// Group name: `static`, 流派, 心情与场景, 年代 …
+    pub big_cat: String,
 }
 
-pub fn playlist_categories() -> &'static [PlaylistCategory] {
-    &[
+/// The categories that do not depend on what TIDAL lists.
+pub fn static_categories() -> Vec<PlaylistCategory> {
+    vec![
         PlaylistCategory {
-            name: "全部",
-            big_cat: "static",
-            enabled: true,
+            name: "全部".to_string(),
+            path: "pages/home".to_string(),
+            big_cat: "static".to_string(),
         },
         PlaylistCategory {
-            name: "推荐歌单",
-            big_cat: "static",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "精品歌单",
-            big_cat: "static",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "官方",
-            big_cat: "static",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "排行榜",
-            big_cat: "static",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "华语",
-            big_cat: "语种",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "欧美",
-            big_cat: "语种",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "日语",
-            big_cat: "语种",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "韩语",
-            big_cat: "语种",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "粤语",
-            big_cat: "语种",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "流行",
-            big_cat: "风格",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "摇滚",
-            big_cat: "风格",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "民谣",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "电子",
-            big_cat: "风格",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "舞曲",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "说唱",
-            big_cat: "风格",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "轻音乐",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "爵士",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "乡村",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "R&B/Soul",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "古典",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "民族",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "英伦",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "金属",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "朋克",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "蓝调",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "雷鬼",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "世界音乐",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "拉丁",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "New Age",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "古风",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "后摇",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "Bossa Nova",
-            big_cat: "风格",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "清晨",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "夜晚",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "学习",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "工作",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "午休",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "下午茶",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "地铁",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "驾车",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "运动",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "旅行",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "散步",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "酒吧",
-            big_cat: "场景",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "怀旧",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "清新",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "浪漫",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "伤感",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "治愈",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "放松",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "孤独",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "感动",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "兴奋",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "快乐",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "安静",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "思念",
-            big_cat: "情感",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "综艺",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "影视原声",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "ACG",
-            big_cat: "主题",
-            enabled: true,
-        },
-        PlaylistCategory {
-            name: "儿童",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "校园",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "游戏",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "70后",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "80后",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "90后",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "网络歌曲",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "KTV",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "经典",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "翻唱",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "吉他",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "钢琴",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "器乐",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "榜单",
-            big_cat: "主题",
-            enabled: false,
-        },
-        PlaylistCategory {
-            name: "00后",
-            big_cat: "主题",
-            enabled: false,
+            name: "推荐歌单".to_string(),
+            path: "pages/explore_new_music".to_string(),
+            big_cat: "static".to_string(),
         },
     ]
 }
 
+/// Whether a category is switched on before the user picks any.
+pub fn category_enabled_by_default(category: &PlaylistCategory) -> bool {
+    category.big_cat == "static"
+        || category.big_cat == "流派"
+        || category.big_cat == "年代"
+        || matches!(
+            category.name.as_str(),
+            "派对" | "健身" | "专注" | "舒缓" | "睡眠" | "运动"
+        )
+}
+
 impl Settings {
-    /// Load settings, migrating legacy YesPlayMusic and earlier NeoYPM objects.
+    /// Load settings; anything missing falls back to its default.
     pub fn load() -> Self {
-        let raw = util::storage_get("settings").or_else(|| util::storage_get("neoypm.settings"));
-        let mut settings = Settings::default();
-        if let Some(raw) = raw {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Ok(parsed) = serde_json::from_value::<Settings>(value.clone()) {
-                    settings = parsed;
-                }
-                // Legacy/current NeoYPM fields
-                if let Some(dark) = value.get("dark").and_then(|v| v.as_bool()) {
-                    if value.get("appearance").is_none() {
-                        settings.appearance = if dark { "dark" } else { "light" }.to_string();
-                    }
-                }
-                if let Some(q) = value.get("quality").and_then(|v| v.as_str()) {
-                    if value.get("musicQuality").is_none() {
-                        settings.music_quality = match q {
-                            "standard" => "128000".to_string(),
-                            "higher" => "192000".to_string(),
-                            "exhigh" => "320000".to_string(),
-                            "lossless" => "flac".to_string(),
-                            other => other.to_string(),
-                        };
-                    }
-                }
-                // Upstream numeric musicQuality
-                if let Some(q) = value.get("musicQuality").and_then(|v| v.as_i64()) {
-                    settings.music_quality = q.to_string();
-                } else if let Some(q) = value.get("musicQuality").and_then(|v| v.as_str()) {
-                    settings.music_quality = q.to_string();
-                }
-                // Older settings only stored the playback quality; use it as
-                // the initial download quality so existing users keep their
-                // previous behaviour until they change it explicitly.
-                if value.get("downloadQuality").is_none() {
-                    settings.download_quality = settings.music_quality.clone();
-                }
-                if let Some(q) = value.get("downloadQuality").and_then(|v| v.as_i64()) {
-                    settings.download_quality = q.to_string();
-                } else if let Some(q) = value.get("downloadQuality").and_then(|v| v.as_str()) {
-                    settings.download_quality = q.to_string();
-                }
-                if let Some(v) = value.get("lyricsBackground") {
-                    settings.lyrics_background = match v {
-                        serde_json::Value::Bool(true) => "on".to_string(),
-                        serde_json::Value::Bool(false) => "off".to_string(),
-                        serde_json::Value::String(s) => s.clone(),
-                        _ => settings.lyrics_background,
-                    };
-                }
-                if let Some(v) = value.get("lyricFontSize").and_then(|v| v.as_u64()) {
-                    settings.lyric_font_size = v as u32;
-                }
-                if let Some(v) = value.get("showLyricsTranslation").and_then(|v| v.as_bool()) {
-                    settings.show_lyrics_translation = v;
-                }
-                if let Some(v) = value.get("showLyricsTime").and_then(|v| v.as_bool()) {
-                    settings.show_lyrics_time = v;
-                }
-                if let Some(v) = value
-                    .get("showPlaylistsByAppleMusic")
-                    .and_then(|v| v.as_bool())
-                {
-                    settings.show_playlists_by_apple_music = v;
-                }
-                if let Some(v) = value.get("subTitleDefault").and_then(|v| v.as_bool()) {
-                    settings.sub_title_default = v;
-                }
-                if let Some(v) = value.get("enableReversedMode").and_then(|v| v.as_bool()) {
-                    settings.enable_reversed_mode = v;
-                }
-                if let Some(v) = value.get("nyancatStyle").and_then(|v| v.as_bool()) {
-                    settings.nyancat_style = v;
-                }
-                if let Some(v) = value.get("musicLanguage").and_then(|v| v.as_str()) {
-                    settings.music_language = v.to_string();
-                }
-                if let Some(v) = value.get("themeColor").and_then(|v| v.as_str()) {
-                    settings.theme_color = v.to_string();
-                }
-                if let Some(v) = value.get("lang").and_then(|v| v.as_str()) {
-                    settings.lang = v.to_string();
-                }
-                if let Some(v) = value.get("volume").and_then(|v| v.as_f64()) {
-                    settings.volume = v;
-                }
-                if let Some(arr) = value
-                    .get("enabledPlaylistCategories")
-                    .and_then(|v| v.as_array())
-                {
-                    let list: Vec<String> = arr
-                        .iter()
-                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                        .collect();
-                    if !list.is_empty() {
-                        settings.enabled_playlist_categories = list;
-                    }
-                }
-            }
+        let mut settings = util::storage_get("settings")
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|value| serde_json::from_value::<Settings>(value).ok())
+            .unwrap_or_default();
+        settings.music_quality = util::normalize_quality(&settings.music_quality).to_string();
+        settings.download_quality = util::normalize_quality(&settings.download_quality).to_string();
+        if !matches!(settings.lyrics_background.as_str(), "on" | "off") {
+            settings.lyrics_background = default_lyrics_background();
         }
         settings.apply_theme();
         settings.save();
@@ -728,7 +286,6 @@ impl Settings {
     pub fn save(&self) {
         if let Ok(raw) = serde_json::to_string(self) {
             util::storage_set("settings", &raw);
-            util::storage_set("neoypm.settings", &raw);
         }
     }
 
@@ -776,14 +333,6 @@ impl Settings {
         {
             let _ = meta.set_attribute("content", if dark { "#222" } else { "#fff" });
         }
-    }
-
-    pub fn quality_br(&self) -> &'static str {
-        util::quality_br(&self.music_quality)
-    }
-
-    pub fn download_quality_br(&self) -> &'static str {
-        util::quality_br(&self.download_quality)
     }
 }
 
@@ -838,20 +387,16 @@ pub struct LikedState {
     pub song_ids: Vec<i64>,
     pub songs_with_details: Vec<Track>,
     pub playlists: Vec<Playlist>,
-    pub liked_playlist_id: i64,
     pub albums: Vec<shared::Album>,
-    pub artists: Vec<ArtistRef>,
-    pub mvs: Vec<Mv>,
-    pub cloud: Vec<CloudTrack>,
-    pub play_history_week: Vec<PlayRecordItem>,
-    pub play_history_all: Vec<PlayRecordItem>,
+    pub artists: Vec<Artist>,
+    pub mvs: Vec<Video>,
+    /// Every collection id; `song_ids` mirrors `ids.tracks`.
+    pub ids: LikedIds,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct LyricState {
     pub lrc: String,
-    pub tlyric: String,
-    pub romalrc: String,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -877,7 +422,7 @@ pub enum MenuTarget {
         context: TrackContext,
     },
     Playlist {
-        id: i64,
+        id: String,
         name: String,
         subscribed: bool,
         is_own: bool,
@@ -894,17 +439,17 @@ pub enum MenuTarget {
     },
     Lyric {
         text: String,
-        translation: String,
     },
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct TrackContext {
     pub source_type: String,
-    pub playlist_id: i64,
+    pub playlist_id: String,
     pub album_artist: String,
     pub removable_playlist: bool,
-    pub removable_cloud: bool,
+    /// Position of the track in that playlist, needed to remove it.
+    pub playlist_index: Option<i64>,
     pub queue_index: Option<usize>,
 }
 
@@ -917,19 +462,27 @@ pub struct ToastItem {
 #[derive(Clone, Copy)]
 pub struct AppCtx {
     pub user: RwSignal<Option<UserProfile>>,
-    pub login_mode: RwSignal<Option<String>>,
+    /// The server-wide account; `None` until the server answered once.
+    pub account: RwSignal<Option<api::Account>>,
     pub account_ready: RwSignal<bool>,
+    pub session_epoch: RwSignal<u64>,
     pub player: RwSignal<PlayerUi>,
     pub settings: RwSignal<Settings>,
     pub toasts: RwSignal<Vec<ToastItem>>,
     pub lyrics: RwSignal<LyricState>,
     pub liked: RwSignal<LikedState>,
+    pub liked_ready: RwSignal<bool>,
     pub daily_tracks: RwSignal<Vec<Track>>,
+    pub daily_loading: RwSignal<bool>,
+    pub daily_loaded: RwSignal<bool>,
+    pub daily_error: RwSignal<Option<String>>,
     pub personal_fm: RwSignal<Vec<Track>>,
     pub modals: RwSignal<Modals>,
     pub menu: RwSignal<Option<MenuState>>,
     pub show_lyrics: RwSignal<bool>,
     pub reload_bump: RwSignal<u32>,
+    /// The explore page's categories, fixed ones plus TIDAL's editorial pages.
+    pub explore_categories: RwSignal<Vec<PlaylistCategory>>,
     /// Songs currently being downloaded (progress for the settings manager).
     pub download_tasks: RwSignal<Vec<crate::downloads::DownloadTask>>,
     /// IDs of fully downloaded songs, mirrored from IndexedDB at startup.
@@ -943,26 +496,27 @@ impl AppCtx {
         let settings = Settings::load();
         let mut player_ui = PlayerUi::default();
         player_ui.volume = settings.volume;
-        let (user, login_mode, liked_playlist_id) = load_persisted_data();
-        let liked = LikedState {
-            liked_playlist_id,
-            ..Default::default()
-        };
         Self {
-            user: RwSignal::new(user),
-            login_mode: RwSignal::new(login_mode),
+            user: RwSignal::new(None),
+            account: RwSignal::new(None),
             account_ready: RwSignal::new(false),
+            session_epoch: RwSignal::new(0),
             player: RwSignal::new(player_ui),
             settings: RwSignal::new(settings),
             toasts: RwSignal::new(Vec::new()),
             lyrics: RwSignal::new(LyricState::default()),
-            liked: RwSignal::new(liked),
+            liked: RwSignal::new(LikedState::default()),
+            liked_ready: RwSignal::new(false),
             daily_tracks: RwSignal::new(Vec::new()),
+            daily_loading: RwSignal::new(false),
+            daily_loaded: RwSignal::new(false),
+            daily_error: RwSignal::new(None),
             personal_fm: RwSignal::new(Vec::new()),
             modals: RwSignal::new(Modals::default()),
             menu: RwSignal::new(None),
             show_lyrics: RwSignal::new(false),
             reload_bump: RwSignal::new(0),
+            explore_categories: RwSignal::new(static_categories()),
             download_tasks: RwSignal::new(Vec::new()),
             downloaded_ids: RwSignal::new(Vec::new()),
         }
@@ -1001,166 +555,218 @@ impl AppCtx {
         });
     }
 
+    /// Reflect a successful non-track collection change across pages and menus.
+    pub fn update_membership<T: PartialEq>(
+        &self,
+        select: impl FnOnce(&mut LikedIds) -> &mut Vec<T>,
+        id: T,
+        liked: bool,
+    ) {
+        self.liked.update(|state| {
+            let ids = select(&mut state.ids);
+            ids.retain(|item| *item != id);
+            if liked {
+                ids.push(id);
+            }
+        });
+    }
+
     pub fn is_liked(&self, id: i64) -> bool {
         self.liked.with(|l| l.song_ids.contains(&id))
     }
 
-    pub fn is_account_logged_in(&self) -> bool {
-        self.user.get_untracked().is_some()
-            && self.login_mode.get_untracked().as_deref() == Some("account")
+    /// Whether any TIDAL login exists on the server.
+    pub fn is_logged_in(&self) -> bool {
+        self.account
+            .with(|a| a.as_ref().is_some_and(|a| a.logged_in))
     }
 
-    pub fn is_vip(&self) -> bool {
-        self.user
+    /// Whether streaming works: a device-code or Hi-Res login exists.
+    pub fn can_play(&self) -> bool {
+        self.account
             .get_untracked()
-            .and_then(|u| u.vip_type)
-            .map(|v| v != 0)
-            .unwrap_or(false)
+            .as_ref()
+            .is_some_and(|account| account.can_play)
     }
 
-    pub fn persist_data(&self) {
-        let value = serde_json::json!({
-            "user": self.user.get_untracked(),
-            "loginMode": self.login_mode.get_untracked(),
-            "likedSongPlaylistID": self.liked.get_untracked().liked_playlist_id,
-        });
-        util::storage_set("data", &value.to_string());
+    pub fn session_active(&self, epoch: u64) -> bool {
+        self.session_epoch.get_untracked() == epoch
+            && self
+                .account
+                .with_untracked(|a| a.as_ref().is_some_and(|a| a.logged_in))
     }
 
+    /// Ask the server who is logged in; the logins live there, not here.
     pub fn refresh_account(&self) {
         let ctx = self.clone();
+        let epoch = self.session_epoch.get_untracked();
         spawn_local(async move {
-            match api::fetch_account().await {
-                Ok(Some(profile)) => ctx.apply_account(profile),
-                Ok(None) => {
-                    if ctx.login_mode.get_untracked().as_deref() != Some("username") {
-                        ctx.user.set(None);
-                        ctx.login_mode.set(None);
-                        ctx.persist_data();
-                    } else {
-                        ctx.refresh_likelist();
-                    }
-                    ctx.load_daily_tracks();
-                }
-                Err(_) => {
-                    // A transient failure (offline, upstream hiccup) must not
-                    // clear a session the user just signed into. Keep the
-                    // persisted state so a later refresh can confirm it.
-                    if ctx.login_mode.get_untracked().as_deref() == Some("username") {
-                        ctx.refresh_likelist();
-                    }
-                }
+            if let Ok(account) = api::fetch_account().await
+                && ctx.session_epoch.get_untracked() == epoch
+            {
+                ctx.apply_account(account);
             }
             ctx.account_ready.set(true);
-            ctx.refresh_personal_fm();
         });
     }
 
-    /// Adopt a profile that NetEase just confirmed for this session.
-    pub fn apply_account(&self, profile: UserProfile) {
-        self.user.set(Some(profile));
-        self.login_mode.set(Some("account".to_string()));
-        self.persist_data();
-        self.reload_bump.update(|n| *n += 1);
-        self.refresh_likelist();
-        // Load daily songs for the home card.
-        self.load_daily_tracks();
+    /// Adopt the account the server reports after a login or logout.
+    pub fn apply_account(&self, account: api::Account) {
+        api::clear_mix_cache();
         self.account_ready.set(true);
+        self.close_menu();
+        self.modals.set(Modals::default());
+        self.liked.set(LikedState::default());
+        self.daily_tracks.set(Vec::new());
+        self.personal_fm.set(Vec::new());
+        self.account.set(Some(account.clone()));
+        self.user.set(account.user.clone());
+        self.session_epoch
+            .update(|epoch| *epoch = epoch.wrapping_add(1));
+        self.reload_bump.update(|n| *n += 1);
+        self.liked_ready.set(false);
+        self.daily_loading.set(false);
+        self.daily_loaded.set(false);
+        self.daily_error.set(None);
+        if account.logged_in {
+            self.refresh_likelist();
+            self.load_daily_tracks();
+            self.refresh_personal_fm();
+        }
     }
 
-    /// Complete a password login: establish the session from the login
-    /// response without depending on a second `/user/account` round trip.
-    pub async fn finish_login(&self, success: api::LoginSuccess) -> Result<(), String> {
-        let profile = api::establish_login(success).await?;
-        self.apply_account(profile);
-        Ok(())
+    /// Log out one login (`official`, `device`, `hires`), or every login.
+    pub fn logout(&self, login: Option<&str>) {
+        let ctx = self.clone();
+        let epoch = self.session_epoch.get_untracked();
+        let login = login.map(str::to_string);
+        spawn_local(async move {
+            let result = api::logout(login.as_deref()).await;
+            if ctx.session_epoch.get_untracked() != epoch {
+                return;
+            }
+            match result {
+                Ok(account) => ctx.apply_account(account),
+                Err(e) => ctx.toast(format!("退出登录失败：{e}")),
+            }
+        });
     }
 
     pub fn refresh_likelist(&self) {
         let ctx = self.clone();
+        let epoch = ctx.session_epoch.get_untracked();
         spawn_local(async move {
-            let Some(profile) = ctx.user.get_untracked() else {
+            let result = api::fetch_likelist().await;
+            if !ctx.session_active(epoch) {
                 return;
-            };
-            if let Ok(ids) = api::fetch_likelist(profile.user_id).await {
-                ctx.liked.update(|l| l.song_ids = ids);
             }
+            if let Ok(ids) = result {
+                let tracks = ids.tracks.clone();
+                ctx.liked.update(|l| {
+                    l.song_ids = tracks;
+                    l.ids = ids;
+                });
+            }
+            ctx.liked_ready.set(true);
         });
     }
 
     pub fn load_daily_tracks(&self) {
-        if !self.is_account_logged_in() {
+        if !self.is_logged_in()
+            || self.daily_loading.get_untracked()
+            || self.daily_loaded.get_untracked()
+        {
             return;
         }
+        self.daily_loading.set(true);
+        self.daily_error.set(None);
         let ctx = self.clone();
+        let epoch = ctx.session_epoch.get_untracked();
         spawn_local(async move {
-            if let Ok(tracks) = api::fetch_daily_songs().await {
-                ctx.daily_tracks.set(tracks);
+            let result = api::fetch_daily_songs().await;
+            if !ctx.session_active(epoch) {
+                return;
             }
+            match result {
+                Ok(tracks) => ctx.daily_tracks.set(tracks),
+                Err(error) => ctx.daily_error.set(Some(error)),
+            }
+            ctx.daily_loading.set(false);
+            ctx.daily_loaded.set(true);
         });
     }
 
     pub fn refresh_personal_fm(&self) {
+        if !self.is_logged_in() {
+            return;
+        }
         let ctx = self.clone();
+        let epoch = ctx.session_epoch.get_untracked();
         spawn_local(async move {
-            if let Ok(tracks) = api::fetch_personal_fm().await {
+            if let Ok(tracks) = api::fetch_personal_fm().await
+                && ctx.session_active(epoch)
+            {
                 ctx.personal_fm.set(tracks);
             }
         });
     }
 
-    pub fn enter_username_mode(&self, profile: UserProfile) {
-        self.user.set(Some(profile));
-        self.login_mode.set(Some("username".to_string()));
-        self.persist_data();
-        self.refresh_likelist();
+    /// The explore page's categories: the fixed ones plus TIDAL's pages.
+    pub fn load_explore_categories(&self) {
+        let ctx = self.clone();
+        spawn_local(async move {
+            let mut list = static_categories();
+            if let Ok(groups) = api::fetch_explore_links().await {
+                for group in groups {
+                    for link in group.links {
+                        if list.iter().any(|category| category.path == link.path) {
+                            continue;
+                        }
+                        list.push(PlaylistCategory {
+                            name: link.title,
+                            path: link.path,
+                            big_cat: group.title.clone(),
+                        });
+                    }
+                }
+            }
+            ctx.explore_categories.set(list);
+        });
     }
 
-    pub fn clear_login(&self) {
-        self.user.set(None);
-        self.login_mode.set(None);
-        self.liked.update(|l| {
-            l.song_ids.clear();
-            l.songs_with_details.clear();
-            l.playlists.clear();
-            l.liked_playlist_id = 0;
-            l.albums.clear();
-            l.artists.clear();
-            l.mvs.clear();
-            l.cloud.clear();
-            l.play_history_week.clear();
-            l.play_history_all.clear();
+    pub fn is_category_enabled(&self, category: &PlaylistCategory) -> bool {
+        let enabled = self
+            .settings
+            .with(|settings| settings.enabled_playlist_categories.clone());
+        if enabled.is_empty() {
+            category_enabled_by_default(category)
+        } else {
+            enabled.iter().any(|path| path == &category.path)
+        }
+    }
+
+    /// Switch a category on or off; the first change fixes the whole list.
+    pub fn toggle_category(&self, category: &PlaylistCategory) {
+        let mut enabled: Vec<String> = self
+            .explore_categories
+            .get_untracked()
+            .iter()
+            .filter(|category| self.is_category_enabled(category))
+            .map(|category| category.path.clone())
+            .collect();
+        match enabled.iter().position(|path| path == &category.path) {
+            Some(index) => {
+                enabled.remove(index);
+            }
+            None => enabled.push(category.path.clone()),
+        }
+        self.settings.update(|settings| {
+            settings.enabled_playlist_categories = enabled;
+            settings.save();
         });
-        self.daily_tracks.set(Vec::new());
-        self.persist_data();
     }
 
     pub fn close_menu(&self) {
         self.menu.set(None);
     }
-}
-
-fn load_persisted_data() -> (Option<UserProfile>, Option<String>, i64) {
-    let raw = util::storage_get("data");
-    let Some(raw) = raw else {
-        return (None, None, 0);
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (None, None, 0);
-    };
-    let user = value
-        .get("user")
-        .cloned()
-        .filter(|v| !v.is_null())
-        .and_then(|v| serde_json::from_value::<UserProfile>(v).ok())
-        .filter(|u| u.user_id != 0);
-    let login_mode = value
-        .get("loginMode")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let liked_playlist_id = value
-        .get("likedSongPlaylistID")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-    (user, login_mode, liked_playlist_id)
 }

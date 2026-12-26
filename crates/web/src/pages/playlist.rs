@@ -1,7 +1,7 @@
 use crate::api;
 use crate::components::{Cover, ErrorView, Icon, PageLoading, TrackList};
 use crate::player;
-use crate::store::{AppCtx, MenuState, MenuTarget};
+use crate::store::{AppCtx, LIKED_PLAYLIST_ID, MenuState, MenuTarget};
 use crate::util;
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
@@ -10,46 +10,82 @@ use leptos_router::components::A;
 use leptos_router::hooks::{use_params_map, use_query_map};
 use shared::{Playlist, Track};
 
+/// The detail of a playlist, or of the user's liked tracks.
+async fn fetch_detail(ctx: &AppCtx, liked: bool, id: &str) -> Result<Playlist, String> {
+    if !liked {
+        return api::fetch_playlist(id).await;
+    }
+    if !ctx.is_logged_in() {
+        return Err("登录后查看我喜欢的音乐".to_string());
+    }
+    let page = api::fetch_liked("track", 0, 100).await?;
+    Ok(Playlist {
+        id: LIKED_PLAYLIST_ID.to_string(),
+        name: "我喜欢的音乐".to_string(),
+        tracks: api::tracks(&page.items),
+        total: page.total,
+        loaded_items: page.source_len() as i64,
+        number_of_tracks: page.total,
+        ..Playlist::default()
+    })
+}
+
+/// Items of the list beyond the ones already loaded: the tracks among them,
+/// how many list positions they took, and whether more follow.
+async fn load_tracks(
+    liked: bool,
+    id: &str,
+    offset: u32,
+    limit: u32,
+) -> Result<(Vec<Track>, usize, bool), String> {
+    let page = if liked {
+        api::fetch_liked("track", offset, limit).await?
+    } else {
+        api::fetch_playlist_items(id, offset, limit).await?
+    };
+    if page.offset != i64::from(offset) {
+        return Err("歌单分页位置异常，请刷新后重试".to_string());
+    }
+    Ok((api::tracks(&page.items), page.source_len(), page.has_more()))
+}
+
 async fn load_more_chunks(
     ctx: AppCtx,
     playlist_state: RwSignal<Option<Playlist>>,
     tracks: RwSignal<Vec<Track>>,
     loaded_count: RwSignal<usize>,
-    total_tracks: RwSignal<usize>,
     has_more: RwSignal<bool>,
     loading_more: RwSignal<bool>,
     max_add: usize,
 ) {
-    if loading_more.get_untracked() {
+    if loading_more.try_get_untracked() != Some(false) || !has_more.get_untracked() {
         return;
     }
+    let revision = ctx.reload_bump.get_untracked();
     loading_more.set(true);
     let mut added = 0usize;
     while added < max_add {
         let Some(pl) = playlist_state.get_untracked() else {
             break;
         };
-        let ids: Vec<i64> = pl.track_ids.iter().map(|t| t.id).collect();
-        if ids.is_empty() {
-            has_more.set(false);
-            break;
-        }
+        let liked = pl.id == LIKED_PLAYLIST_ID;
         let start = loaded_count.get_untracked();
-        if start >= ids.len() {
-            has_more.set(false);
-            break;
+        let take = 100usize.min(max_add - added);
+        let result = load_tracks(liked, &pl.id, start as u32, take as u32).await;
+        if ctx.reload_bump.get_untracked() != revision
+            || !playlist_state
+                .try_with_untracked(|p| p.as_ref().is_some_and(|p| p.id == pl.id))
+                .unwrap_or(false)
+        {
+            return;
         }
-        let take = 100usize.min(max_add - added).min(ids.len() - start);
-        let chunk: Vec<i64> = ids[start..start + take].to_vec();
-        match api::fetch_songs_detail(&chunk).await {
-            Ok(new_tracks) => {
-                let empty = new_tracks.is_empty();
+        match result {
+            Ok((new_tracks, used, more)) => {
                 tracks.update(|all| all.extend(new_tracks));
-                let next = start + take;
-                loaded_count.set(next);
+                loaded_count.set(start + used);
                 added += take;
-                has_more.set(next < ids.len() && total_tracks.get_untracked() > next);
-                if empty {
+                has_more.set(more && used > 0);
+                if !more || used == 0 {
                     break;
                 }
             }
@@ -72,34 +108,6 @@ pub fn LikedSongsPage() -> impl IntoView {
     view! { <PlaylistDetail liked=true /> }
 }
 
-fn special_playlist(id: i64) -> Option<(&'static str, &'static str)> {
-    Some(match id {
-        2829816518 => ("欧美私人订制", "gradient-pink-purple-blue"),
-        2890490211 => ("助眠鸟鸣声", "gradient-green"),
-        5089855855 => ("夜的胡思乱想", "gradient-moonstone-blue"),
-        2888212971 => ("全球百大DJ", "gradient-orange-red"),
-        2829733864 => ("睡眠伴侣", "gradient-midnight-blue"),
-        2829844572 => ("洗澡时听的歌", "gradient-yellow"),
-        2920647537 => ("还是会想你", "gradient-dark-blue-midnight-blue"),
-        2890501416 => ("助眠白噪声", "gradient-sky-blue"),
-        5217150082 => ("摇滚唱片行", "gradient-yellow-red"),
-        2829961453 => ("古风音乐大赏", "gradient-fog"),
-        4923261701 => ("Trance", "gradient-light-red-light-blue"),
-        5212729721 => ("欧美点唱机", "gradient-indigo-pink-yellow"),
-        3103434282 => ("甜蜜少女心", "gradient-pink"),
-        2829896389 => ("日系私人订制", "gradient-yellow-pink"),
-        2829779628 => ("运动随身听", "gradient-orange-red"),
-        2860654884 => ("独立女声精选", "gradient-sharp-blue"),
-        898150 => ("浪漫婚礼专用", "gradient-pink"),
-        2638104052 => ("牛奶泡泡浴", "gradient-fog"),
-        5317236517 => ("后朋克精选", "gradient-pink-purple-blue"),
-        2821115454 => ("一周原创发现", "gradient-blue-purple"),
-        2829883282 => ("华语私人雷达", "gradient-yellow-red"),
-        3136952023 => ("私人雷达", "gradient-radar"),
-        _ => return None,
-    })
-}
-
 #[component]
 fn PlaylistDetail(liked: bool) -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
@@ -109,46 +117,31 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
 
     let playlist_id = Memo::new(move |_| {
         if liked {
-            ctx.liked.get().liked_playlist_id
+            LIKED_PLAYLIST_ID.to_string()
         } else {
-            params
-                .get()
-                .get("id")
-                .and_then(|s| s.parse::<i64>().ok())
-                .unwrap_or(0)
+            params.get().get("id").unwrap_or_default()
         }
     });
 
+    let saved = Memo::new(move |_| {
+        let id = playlist_id.get();
+        ctx.liked.with(|state| state.ids.playlists.contains(&id))
+    });
+
     let detail = LocalResource::new(move || {
-        let mut id = playlist_id.get();
+        let id = playlist_id.get();
         let _bump = bump.get();
         let ctx = ctx.clone();
         async move {
-            if liked && id == 0 {
-                if let Some(user) = ctx.user.get_untracked() {
-                    if let Ok(list) = api::fetch_user_playlists(user.user_id).await {
-                        if let Some(first) = list.first() {
-                            id = first.id;
-                            ctx.liked.update(|l| l.liked_playlist_id = id);
-                            ctx.persist_data();
-                        }
-                    }
-                }
+            if id.is_empty() {
+                return Err("无效的歌单 ID".to_string());
             }
-            if id == 0 {
-                return Err(if liked {
-                    "登录后查看我喜欢的音乐".to_string()
-                } else {
-                    "无效的歌单 ID".to_string()
-                });
-            }
-            api::fetch_playlist(id).await
+            fetch_detail(&ctx, liked, &id).await
         }
     });
 
     let playlist_state = RwSignal::new(None::<Playlist>);
     let tracks = RwSignal::new(Vec::<Track>::new());
-    let total_tracks = RwSignal::new(0usize);
     let loaded_count = RwSignal::new(0usize);
     let has_more = RwSignal::new(false);
     let loading_more = RwSignal::new(false);
@@ -192,7 +185,6 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                     playlist_state,
                     tracks,
                     loaded_count,
-                    total_tracks,
                     has_more,
                     loading_more,
                     500,
@@ -209,20 +201,21 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
     on_cleanup(move || crate::util::lock_main_scroll(false));
 
     Effect::new(move |_| {
-        if let Some(result) = detail.get() {
-            if let Ok(pl) = result {
-                let len = pl.tracks.len();
-                let total = if !pl.track_ids.is_empty() {
-                    pl.track_ids.len()
-                } else {
-                    len
-                };
-                loaded_count.set(len);
-                total_tracks.set(total);
-                has_more.set(total > len);
-                tracks.set(pl.tracks.clone());
-                playlist_state.set(Some(pl));
-            }
+        let current_id = playlist_id.get();
+        if let Some(Ok(pl)) = detail.get()
+            && pl.id == current_id
+        {
+            loading_more.set(false);
+            let loaded = pl.loaded_items.max(pl.tracks.len() as i64).max(0) as usize;
+            loaded_count.set(loaded);
+            has_more.set(pl.total > loaded as i64);
+            tracks.set(pl.tracks.clone());
+            playlist_state.set(Some(pl));
+        } else {
+            playlist_state.set(None);
+            tracks.set(Vec::new());
+            has_more.set(false);
+            loading_more.set(false);
         }
     });
 
@@ -250,7 +243,7 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
         search_seq.set(seq);
         spawn_local(async move {
             TimeoutFuture::new(500).await;
-            if search_seq.get_untracked() == seq {
+            if search_seq.try_get_untracked() == Some(seq) {
                 search_keyword.set(value);
             }
         });
@@ -261,11 +254,11 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
             {move || match detail.get() {
                 None => view! { <PageLoading /> }.into_any(),
                 Some(Err(e)) => {
-                    if liked {
+                    if liked && !ctx.is_logged_in() {
                         view! {
                             <div class="empty-card">
                                 <h2>"登录后查看我喜欢的音乐"</h2>
-                                <p>"登录网易云账号后同步你的红心歌曲。"</p>
+                                <p>"登录 TIDAL 帐号后同步你喜欢的音乐。"</p>
                                 <A href="/login" attr:class="button-two-tone blue">"去登录"</A>
                             </div>
                         }.into_any()
@@ -277,26 +270,21 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                     let Some(pl) = playlist_state.get() else {
                         return view! { <PageLoading /> }.into_any();
                     };
-                    let pid = pl.id;
+                    let pid = pl.id.clone();
                     let is_liked_page = liked;
-                    let user_id = ctx.user.get().map(|u| u.user_id).unwrap_or(0);
-                    let is_own = pl.creator_id() == user_id
-                        && user_id != 0
-                        && pid != ctx.liked.get_untracked().liked_playlist_id;
-                    let subscribed = pl.subscribed;
+                    let user_id = ctx.user.get().map(|u| u.id).unwrap_or(0);
+                    let is_own = !liked && pl.creator_id() != 0 && pl.creator_id() == user_id;
+                    let subscribed = saved.get();
                     let show_subscribe = !liked && pl.creator_id() != user_id;
                     let pname = pl.name.clone();
                     let pname_attr = pl.name.clone();
                     let cover = pl.cover_or_default(1024);
                     let creator_name = pl.creator_name();
-                    let creator_id = pl.creator_id();
                     let count = pl.count();
                     let desc = pl.description.clone().unwrap_or_default();
                     let desc_attr = desc.clone();
-                    let update_time = pl.update_time.unwrap_or(0);
+                    let update_time = pl.update_time.or(pl.created_time).unwrap_or(0);
                     let is_private = pl.is_private();
-                    let special_apple = [5277771961, 5277965913, 5277969451, 5277778542, 5278068783]
-                        .contains(&pid);
                     let source_path = if liked {
                         "/library/liked-songs".to_string()
                     } else {
@@ -305,13 +293,14 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
 
                     let ctx_menu = ctx.clone();
                     let pname_for_menu = pl.name.clone();
+                    let pid_for_menu = pid.clone();
                     let open_menu = move |ev: web_sys::MouseEvent| {
                         ev.prevent_default();
                         ctx_menu.menu.set(Some(MenuState {
                             x: ev.client_x(),
                             y: ev.client_y(),
                             target: MenuTarget::Playlist {
-                                id: pid,
+                                id: pid_for_menu.clone(),
                                 name: pname_for_menu.clone(),
                                 subscribed,
                                 is_own,
@@ -320,23 +309,31 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                     };
                     let open_menu_btn = open_menu.clone();
                     let play_ctx = ctx.clone();
+                    let pid_for_play = pid.clone();
                     let play_playlist = move |_| {
-                        player::play_playlist(&play_ctx, pid, None, is_liked_page);
+                        player::play_playlist(&play_ctx, &pid_for_play, None, is_liked_page);
                     };
                     let dl_ctx = ctx.clone();
+                    let pid_for_download = pid.clone();
                     let download_all = move |_| {
-                        crate::downloads::download_playlist(&dl_ctx, pid);
+                        crate::downloads::download_playlist(&dl_ctx, &pid_for_download);
                     };
                     let sub_ctx = ctx.clone();
+                    let pid_for_sub = pid.clone();
                     let toggle_sub = move |_| {
-                        if !sub_ctx.is_account_logged_in() {
-                            sub_ctx.toast("此操作需要登录网易云帐号");
+                        if !sub_ctx.is_logged_in() {
+                            sub_ctx.toast("此操作需要登录 TIDAL 帐号");
                             return;
                         }
                         let ctx2 = sub_ctx.clone();
+                        let pid = pid_for_sub.clone();
+                        let epoch = ctx2.session_epoch.get_untracked();
                         spawn_local(async move {
-                            match api::subscribe_playlist(pid, !subscribed).await {
+                            let result = api::subscribe_playlist(&pid, !subscribed).await;
+                            if !ctx2.session_active(epoch) { return; }
+                            match result {
                                 Ok(_) => {
+                                    ctx2.update_membership(|ids| &mut ids.playlists, pid, !subscribed);
                                     ctx2.toast(if subscribed {
                                         "已从音乐库删除"
                                     } else {
@@ -349,7 +346,6 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                         });
                     };
 
-                    let special = if is_liked_page { None } else { special_playlist(pid) };
                     let header = if is_liked_page {
                         let (avatar, nickname) = match ctx.user.get() {
                             Some(user) => (user.avatar(512), user.nickname.clone()),
@@ -381,76 +377,11 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                 </div>
                             </div>
                         }.into_any()
-                    } else if let Some((special_name, gradient)) = special {
-                        let subtitle_parts: Vec<String> = [
-                            pl.english_title.clone().unwrap_or_default(),
-                            pl.update_frequency.clone().unwrap_or_default(),
-                        ]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                        let subtitle = subtitle_parts.join(" · ");
-                        let sub_ctx = ctx.clone();
-                        let toggle_sub_special = move |_| {
-                            if !sub_ctx.is_account_logged_in() {
-                                sub_ctx.toast("此操作需要登录网易云帐号");
-                                return;
-                            }
-                            let ctx2 = sub_ctx.clone();
-                            spawn_local(async move {
-                                match api::subscribe_playlist(pid, !subscribed).await {
-                                    Ok(_) => {
-                                        ctx2.toast(if subscribed { "已从音乐库删除" } else { "已保存到音乐库" });
-                                        ctx2.reload_bump.update(|n| *n += 1);
-                                    }
-                                    Err(e) => ctx2.toast(format!("操作失败：{e}")),
-                                }
-                            });
-                        };
-                        let ctx_special_menu = ctx.clone();
-                        let open_special_ev = move |ev: web_sys::MouseEvent| {
-                            ev.stop_propagation();
-                            ctx_special_menu.menu.set(Some(MenuState {
-                                x: ev.client_x(),
-                                y: ev.client_y(),
-                                target: MenuTarget::Playlist {
-                                    id: pid,
-                                    name: special_name.to_string(),
-                                    subscribed,
-                                    is_own,
-                                },
-                            }));
-                        };
-                        view! {
-                            <div class="special-playlist">
-                                <div class=format!("title {gradient}") on:contextmenu=open_special_ev.clone()>
-                                    {special_name}
-                                </div>
-                                <div class="subtitle">{subtitle}</div>
-                                <div class="buttons">
-                                    <button class="button-two-tone grey play-button" on:click=play_playlist.clone()>
-                                        <Icon name="play" />"播放"
-                                    </button>
-                                    {show_subscribe.then(|| view! {
-                                        <button
-                                            class="button-two-tone grey"
-                                            style=if subscribed { "width:38px;padding:8px 0;color:var(--color-primary);background:var(--color-secondary-bg);" } else { "width:38px;padding:8px 0;" }
-                                            on:click=toggle_sub_special.clone()
-                                        >
-                                            <Icon name=if subscribed { "heart-solid" } else { "heart" } />
-                                        </button>
-                                    })}
-                                    <button class="button-two-tone grey" style="width:38px;padding:8px 0;" on:click=open_special_ev>
-                                        <Icon name="more" />
-                                    </button>
-                                </div>
-                            </div>
-                        }.into_any()
                     } else {
                         view! {
                             <div class="playlist-info" on:contextmenu=open_menu.clone()>
                                 <Cover
-                                    id=pid
+                                    id=pid.clone()
                                     kind="playlist".to_string()
                                     image_url=cover
                                     fixed_size=288
@@ -466,24 +397,18 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                     </div>
                                     <div class="artist">
                                         <span>"Playlist by "</span>
-                                        {if special_apple {
-                                            view! { <span style="font-weight:600;">"Apple Music"</span> }.into_any()
-                                        } else {
-                                            view! {
-                                                <a
-                                                    href=format!("https://music.163.com/#/user/home?id={creator_id}")
-                                                    target="_blank"
-                                                    rel="noreferrer"
-                                                >{creator_name}</a>
-                                            }.into_any()
-                                        }}
+                                        <span style="font-weight:600;">{creator_name}</span>
                                     </div>
                                     <div class="date-and-count">
-                                        {format!(
-                                            "最后更新于 {} · {} 首歌",
-                                            util::format_date_ms(update_time),
-                                            count
-                                        )}
+                                        {if update_time > 0 {
+                                            format!(
+                                                "最后更新于 {} · {} 首歌",
+                                                util::format_date_ms(update_time),
+                                                count
+                                            )
+                                        } else {
+                                            format!("{} 首歌", count)
+                                        }}
                                     </div>
                                     {(!desc.is_empty()).then(|| view! {
                                         <div
@@ -559,10 +484,10 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                         <TrackList
                                             tracks=list
                                             kind="playlist".to_string()
-                                            playlist_id=pid
+                                            playlist_id=pid.clone()
                                             removable_playlist=is_own && !liked
                                             source_kind="playlist".to_string()
-                                            source_id=pid
+                                            source_id=pid.clone()
                                             source_path=source_path.clone()
                                             play_mode="playlist".to_string()
                                         />
@@ -582,7 +507,6 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                                     playlist_state,
                                                     tracks,
                                                     loaded_count,
-                                                    total_tracks,
                                                     has_more,
                                                     loading_more,
                                                     100,

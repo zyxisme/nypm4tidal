@@ -1,10 +1,10 @@
-//! Embed the build version derived from NEOYPM_VERSION or the nearest git tag.
+//! Embed the build version derived from NYPMTIDAL_VERSION or the nearest git tag.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=NEOYPM_VERSION");
+    println!("cargo:rerun-if-env-changed=NYPMTIDAL_VERSION");
     if let Some(git_dir) = find_git_dir(Path::new(
         &std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"),
     )) {
@@ -16,13 +16,13 @@ fn main() {
         }
     }
 
-    let version = std::env::var("NEOYPM_VERSION")
+    let version = std::env::var("NYPMTIDAL_VERSION")
         .ok()
         .map(|value| normalize(&value))
         .filter(|value| !value.is_empty())
         .or_else(git_version)
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-    println!("cargo:rustc-env=NEOYPM_VERSION={version}");
+    println!("cargo:rustc-env=NYPMTIDAL_VERSION={version}");
 }
 
 fn normalize(value: &str) -> String {

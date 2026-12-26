@@ -4,7 +4,7 @@ use leptos::prelude::*;
 
 #[component]
 pub fn NewAlbumPage() -> impl IntoView {
-    let albums = LocalResource::new(|| async { api::fetch_new_albums("EA", 100).await });
+    let albums = LocalResource::new(|| async { api::fetch_new_albums(100).await });
     view! {
         <div class="newAlbum">
             <h1>"新专速递"</h1>

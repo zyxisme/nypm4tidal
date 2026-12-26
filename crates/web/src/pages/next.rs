@@ -52,10 +52,15 @@ pub fn NextPage() -> impl IntoView {
         });
     });
 
-    let tracks_for_ids = move |ids: Vec<i64>| -> Vec<Track> {
+    let tracks_for_ids = move |ids: Vec<i64>, start: usize| -> Vec<Track> {
         let known = cache.get();
         ids.into_iter()
-            .filter_map(|id| known.iter().find(|t| t.id == id).cloned())
+            .enumerate()
+            .filter_map(|(index, id)| {
+                let mut track = known.iter().find(|t| t.id == id)?.clone();
+                track.index = Some((start + index) as i64);
+                Some(track)
+            })
             .collect()
     };
 
@@ -69,7 +74,7 @@ pub fn NextPage() -> impl IntoView {
                         tracks=list
                         kind="playlist".to_string()
                         source_kind="artist".to_string()
-                        source_id=0
+
                         source_path="".to_string()
                         no_dblclick=true
                     />
@@ -81,7 +86,7 @@ pub fn NextPage() -> impl IntoView {
                 if ids.is_empty() {
                     return view! { <div></div> }.into_any();
                 }
-                let tracks = tracks_for_ids(ids);
+                let tracks = tracks_for_ids(ids, 0);
                 let ctx_clear = ctx.clone();
                 view! {
                     <>
@@ -96,7 +101,7 @@ pub fn NextPage() -> impl IntoView {
                             queue_mode=true
                             queue_play=true
                             source_kind="artist".to_string()
-                            source_id=0
+
                             source_path="".to_string()
                         />
                     </>
@@ -106,7 +111,7 @@ pub fn NextPage() -> impl IntoView {
             <h1>"即将播放"</h1>
             {move || {
                 let ids = upcoming_ids.get();
-                let tracks = tracks_for_ids(ids);
+                let tracks = tracks_for_ids(ids, ctx.player.with(|p| p.active_index() + 1));
                 view! {
                     <TrackList
                         tracks=tracks
@@ -114,7 +119,7 @@ pub fn NextPage() -> impl IntoView {
                         highlight_playing=false
                         queue_play=true
                         source_kind="artist".to_string()
-                        source_id=0
+
                         source_path="".to_string()
                     />
                 }

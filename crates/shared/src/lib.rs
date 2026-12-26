@@ -1,11 +1,13 @@
 //! Shared serde models between the API server and the WASM frontend.
-//! NetEase returns several slightly different track shapes; the models below
-//! accept all of them and expose normalized accessors.
+//!
+//! The server normalizes TIDAL's JSON (the legacy v1 shapes; the few v2
+//! fallbacks are mapped onto the same shapes first) into these models, so the
+//! frontend only ever sees one set of structs.
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// NetEase sometimes returns integer counts as JSON floats (e.g. 31982844.0)
-/// or strings; accept all of them.
+/// TIDAL occasionally sends integer counts as floats or strings; accept all
+/// of them.
 pub fn de_opt_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
 where
     D: Deserializer<'de>,
@@ -25,7 +27,7 @@ where
     })
 }
 
-/// Treat `null` as an empty list (NetEase uses null for absent collections).
+/// Treat `null` as an empty list.
 pub fn de_vec_default<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -39,24 +41,6 @@ where
     D: Deserializer<'de>,
 {
     Ok(de_opt_i64(deserializer)?.unwrap_or(0))
-}
-
-/// Accept arrays, a single string, or empty/null for string lists
-/// (NetEase returns `trans: ""` for some artists).
-pub fn de_string_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(match value {
-        Some(serde_json::Value::Array(items)) => items
-            .into_iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .filter(|s| !s.is_empty())
-            .collect(),
-        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => vec![s],
-        _ => Vec::new(),
-    })
 }
 
 pub fn de_bool_default<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -73,56 +57,120 @@ where
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ApiError {
-    pub code: i64,
-    pub msg: String,
+// ---------------- artwork ----------------
+
+/// TIDAL's image CDN only serves a fixed set of sizes per aspect ratio and
+/// answers anything else with 403, so a requested size is rounded up to the
+/// next one that exists.
+const SQUARE_SIZES: [u32; 7] = [80, 160, 320, 640, 750, 1080, 1280];
+const WIDE_SIZES: [(u32, u32); 4] = [(160, 107), (480, 320), (750, 500), (1080, 720)];
+
+/// Local placeholder shown for items without artwork.
+pub const DEFAULT_COVER: &str = "/img/default-cover.svg";
+/// Local placeholder shown for users without a profile picture.
+pub const DEFAULT_AVATAR: &str = "/img/default-avatar.svg";
+
+/// Square artwork URL for an image UUID (album covers, artist pictures,
+/// square playlist covers). Empty when there is no UUID.
+pub fn image_url(uuid: &str, size: u32) -> String {
+    if uuid.is_empty() {
+        return String::new();
+    }
+    let side = SQUARE_SIZES
+        .into_iter()
+        .find(|s| *s >= size)
+        .unwrap_or(1280);
+    format!(
+        "https://resources.tidal.com/images/{}/{side}x{side}.jpg",
+        uuid.replace('-', "/")
+    )
 }
 
+/// 3:2 artwork URL for an image UUID (wide playlist covers, video thumbnails).
+pub fn wide_image_url(uuid: &str, width: u32) -> String {
+    if uuid.is_empty() {
+        return String::new();
+    }
+    let (w, h) = WIDE_SIZES
+        .into_iter()
+        .find(|(w, _)| *w >= width)
+        .unwrap_or(WIDE_SIZES[3]);
+    format!(
+        "https://resources.tidal.com/images/{}/{w}x{h}.jpg",
+        uuid.replace('-', "/")
+    )
+}
+
+// ---------------- proxy URLs ----------------
+
+/// Same-origin proxy for a TIDAL media file (the CDNs send no CORS headers).
+pub fn media_url(raw: &str) -> String {
+    format!("/api/media?url={}", encode_query(raw))
+}
+
+/// Same-origin HLS proxy for a video playlist; it rewrites the URIs inside
+/// the playlists so the browser never talks to TIDAL's video CDNs.
+pub fn hls_url(raw: &str) -> String {
+    format!("/api/video/hls?url={}", encode_query(raw))
+}
+
+/// Percent-encode a value for a query string (`application/x-www-form-urlencoded`).
+pub fn encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+// ---------------- artists ----------------
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ArtistRef {
-    #[serde(default)]
+#[serde(rename_all = "camelCase")]
+pub struct Artist {
+    #[serde(default, deserialize_with = "de_i64_default")]
     pub id: i64,
     #[serde(default)]
     pub name: String,
-    #[serde(default, rename = "picUrl")]
-    pub pic_url: Option<String>,
-    #[serde(default, rename = "img1v1Url")]
-    pub img1v1_url: Option<String>,
-    #[serde(default, rename = "briefDesc")]
-    pub brief_desc: Option<String>,
-    #[serde(default, rename = "musicSize", deserialize_with = "de_opt_i64")]
-    pub music_size: Option<i64>,
-    #[serde(default, rename = "albumSize", deserialize_with = "de_opt_i64")]
-    pub album_size: Option<i64>,
-    #[serde(default, rename = "mvSize", deserialize_with = "de_opt_i64")]
-    pub mv_size: Option<i64>,
-    #[serde(default, deserialize_with = "de_bool_default")]
+    /// Artwork UUID; `None` when the artist has no picture.
+    #[serde(default)]
+    pub picture: Option<String>,
+    /// Credit type on a track or album: `MAIN`, `FEATURED`, `CONTRIBUTOR`.
+    #[serde(default, rename = "type")]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub artist_types: Vec<String>,
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub popularity: Option<i64>,
+    /// Filled by the server for a logged-in user: artist is followed.
+    #[serde(default)]
     pub followed: bool,
-    #[serde(default, deserialize_with = "de_string_vec")]
-    pub alias: Vec<String>,
-    #[serde(default, deserialize_with = "de_string_vec")]
-    pub trans: Vec<String>,
+    /// Counts shown in the artist page header, filled by the server.
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub music_size: Option<i64>,
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub album_size: Option<i64>,
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub mv_size: Option<i64>,
+    /// Biography text, filled by the artist detail endpoint.
+    #[serde(default)]
+    pub brief_desc: Option<String>,
 }
 
-impl ArtistRef {
-    /// Best square avatar URL for an artist (NetEase mixes picUrl and img1v1Url).
+impl Artist {
+    /// Square artist picture at about `size` pixels; empty without artwork.
     pub fn image(&self, size: u32) -> String {
-        let url = self
-            .img1v1_url
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or(self.pic_url.as_deref())
-            .unwrap_or("");
-        if url.is_empty() {
-            return String::new();
-        }
-        // Special placeholder returned by NetEase for artists without avatar.
-        if url.ends_with("5639395138885805.jpg") {
-            return "https://p2.music.126.net/VnZiScyynLG7atLIZ2YPkw==/18686200114669622.jpg?param=512y512"
-                .to_string();
-        }
-        thumb(&url.replace("http://", "https://"), size)
+        image_url(self.picture.as_deref().unwrap_or(""), size)
+    }
+
+    pub fn image_or_default(&self, size: u32) -> String {
+        non_empty_or(self.image(size), DEFAULT_AVATAR)
     }
 
     pub fn brief_desc(&self) -> String {
@@ -130,575 +178,650 @@ impl ArtistRef {
     }
 }
 
+// ---------------- albums ----------------
+
+/// Album as embedded in a track.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct AlbumRef {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_i64_default")]
     pub id: i64,
-    #[serde(default)]
+    #[serde(default, rename = "title")]
     pub name: String,
-    #[serde(default, rename = "picUrl")]
-    pub pic_url: Option<String>,
     #[serde(default)]
-    pub pic: Option<i64>,
+    pub cover: Option<String>,
+    /// Epoch milliseconds of the release date.
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub release_date: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Privilege {
-    #[serde(default, deserialize_with = "de_i64_default")]
-    pub id: i64,
-    #[serde(default, deserialize_with = "de_i64_default")]
-    pub pl: i64,
-    #[serde(default, deserialize_with = "de_i64_default")]
-    pub fee: i64,
-    #[serde(default, deserialize_with = "de_i64_default")]
-    pub st: i64,
-    #[serde(default, deserialize_with = "de_i64_default")]
-    pub cs: i64,
-    #[serde(default, deserialize_with = "de_i64_default")]
-    pub maxbr: i64,
-    #[serde(default, deserialize_with = "de_i64_default")]
-    pub fl: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Track {
-    #[serde(default)]
-    pub id: i64,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default, deserialize_with = "de_vec_default")]
-    pub ar: Vec<ArtistRef>,
-    #[serde(default, deserialize_with = "de_vec_default")]
-    pub artists: Vec<ArtistRef>,
-    #[serde(default)]
-    pub al: Option<AlbumRef>,
-    #[serde(default)]
-    pub album: Option<AlbumRef>,
-    #[serde(default, deserialize_with = "de_opt_i64")]
-    pub dt: Option<i64>,
-    #[serde(default, deserialize_with = "de_opt_i64")]
-    pub duration: Option<i64>,
-    #[serde(default, deserialize_with = "de_i64_default")]
-    pub fee: i64,
-    #[serde(default, deserialize_with = "de_i64_default")]
-    pub mv: i64,
-    #[serde(default)]
-    pub no: i32,
-    #[serde(default, rename = "alia", deserialize_with = "de_string_vec")]
-    pub alias: Vec<String>,
-    #[serde(default, deserialize_with = "de_string_vec")]
-    pub tns: Vec<String>,
-    #[serde(default, deserialize_with = "de_opt_i64")]
-    pub cd: Option<i64>,
-    #[serde(default, deserialize_with = "de_opt_i64")]
-    pub mark: Option<i64>,
-    #[serde(default)]
-    pub privilege: Option<Privilege>,
-    #[serde(default)]
-    pub playable: Option<bool>,
-    #[serde(default)]
-    pub reason: Option<String>,
-    #[serde(default)]
-    pub pc: Option<serde_json::Value>,
-    #[serde(default, rename = "songId")]
-    pub song_id: Option<i64>,
-    #[serde(default, rename = "playCount")]
-    pub play_count: Option<i64>,
-}
-
-impl Track {
-    pub fn artist_refs(&self) -> &[ArtistRef] {
-        if !self.ar.is_empty() {
-            &self.ar
-        } else {
-            &self.artists
-        }
-    }
-
-    pub fn artist_names(&self) -> String {
-        let names: Vec<String> = self
-            .artist_refs()
-            .iter()
-            .map(|a| a.name.clone())
-            .filter(|n| !n.is_empty())
-            .collect();
-        if names.is_empty() {
-            "未知歌手".to_string()
-        } else {
-            names.join(" / ")
-        }
-    }
-
-    pub fn artist_ids(&self) -> Vec<i64> {
-        self.artist_refs().iter().map(|a| a.id).collect()
-    }
-
-    pub fn album_ref(&self) -> Option<&AlbumRef> {
-        self.al.as_ref().or(self.album.as_ref())
-    }
-
-    pub fn album_name(&self) -> String {
-        self.album_ref()
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| "未知专辑".to_string())
-    }
-
-    pub fn album_id(&self) -> i64 {
-        self.album_ref().map(|a| a.id).unwrap_or(0)
-    }
-
+impl AlbumRef {
     pub fn cover(&self, size: u32) -> String {
-        let url = self
-            .album_ref()
-            .and_then(|a| a.pic_url.clone())
-            .unwrap_or_default();
-        thumb(&url.replace("http://", "https://"), size)
-    }
-
-    pub fn cover_or_default(&self, size: u32) -> String {
-        let cover = self.cover(size);
-        if cover.is_empty() {
-            default_cover(size)
-        } else {
-            cover
-        }
-    }
-
-    pub fn duration_ms(&self) -> i64 {
-        self.dt.or(self.duration).unwrap_or(0)
-    }
-
-    pub fn explicit(&self) -> bool {
-        self.mark
-            .map(|m| (m & 1_048_576) == 1_048_576)
-            .unwrap_or(false)
-    }
-
-    pub fn sub_title(&self, prefer_alias: bool) -> String {
-        let tn = self.tns.first().filter(|t| **t != self.name).cloned();
-        if prefer_alias {
-            self.alias.first().cloned().or(tn).unwrap_or_default()
-        } else {
-            tn.or_else(|| self.alias.first().cloned())
-                .unwrap_or_default()
-        }
-    }
-
-    pub fn fee_type(&self) -> i64 {
-        if self.fee != 0 {
-            self.fee
-        } else {
-            self.privilege.as_ref().map(|p| p.fee).unwrap_or(0)
-        }
-    }
-
-    /// Mirrors YesPlayMusic's playability heuristic for greyed-out songs.
-    pub fn is_playable(&self, logged_in: bool, vip: bool) -> bool {
-        if let Some(p) = &self.privilege {
-            if p.pl > 0 {
-                return true;
-            }
-            if logged_in && p.cs > 0 {
-                return true;
-            }
-            if p.st < 0 && logged_in {
-                return false;
-            }
-        }
-        if let Some(true) = self.playable {
-            return true;
-        }
-        let fee = self.fee_type();
-        if fee == 1 || fee == 4 {
-            return logged_in && vip && fee == 1;
-        }
-        if self.privilege.is_none() && self.playable.is_none() {
-            return true;
-        }
-        true
-    }
-
-    pub fn unplayable_reason(&self) -> &'static str {
-        let fee = self.fee_type();
-        if fee == 1 {
-            "VIP Only"
-        } else if fee == 4 {
-            "付费专辑"
-        } else if self.privilege.as_ref().map(|p| p.st < 0).unwrap_or(false)
-            && self.reason.as_deref() != Some("无版权")
-        {
-            "已下架"
-        } else {
-            "无版权"
-        }
-    }
-
-    pub fn plays_placeholder(&self) -> bool {
-        self.id == 0
-    }
-}
-
-/// Add NetEase image resize parameters when the URL points at their CDN.
-pub fn thumb(url: &str, size: u32) -> String {
-    if url.is_empty() {
-        return String::new();
-    }
-    if url.contains("music.126.net") && !url.contains("param=") {
-        if url.contains('?') {
-            format!("{url}&param={size}y{size}")
-        } else {
-            format!("{url}?param={size}y{size}")
-        }
-    } else {
-        url.to_string()
-    }
-}
-
-pub fn default_cover(size: u32) -> String {
-    format!(
-        "https://p2.music.126.net/UeTuwE7pvjBpypWLudqukA==/3132508627578625.jpg?param={size}y{size}"
-    )
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct TrackIdRef {
-    #[serde(default)]
-    pub id: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Playlist {
-    #[serde(default)]
-    pub id: i64,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default, rename = "coverImgUrl")]
-    pub cover_img_url: Option<String>,
-    #[serde(default)]
-    pub cover_url: Option<String>,
-    #[serde(default, rename = "picUrl")]
-    pub pic_url: Option<String>,
-    #[serde(default, rename = "trackCount", deserialize_with = "de_opt_i64")]
-    pub track_count: Option<i64>,
-    #[serde(default, rename = "playCount", deserialize_with = "de_opt_i64")]
-    pub play_count: Option<i64>,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub creator: Option<UserProfile>,
-    #[serde(default, deserialize_with = "de_vec_default")]
-    pub tracks: Vec<Track>,
-    #[serde(default, rename = "trackIds", deserialize_with = "de_vec_default")]
-    pub track_ids: Vec<TrackIdRef>,
-    #[serde(default, rename = "updateTime", deserialize_with = "de_opt_i64")]
-    pub update_time: Option<i64>,
-    #[serde(default, deserialize_with = "de_bool_default")]
-    pub subscribed: bool,
-    #[serde(default, deserialize_with = "de_opt_i64")]
-    pub privacy: Option<i64>,
-    #[serde(default)]
-    pub copywriter: Option<String>,
-    #[serde(default, rename = "updateFrequency")]
-    pub update_frequency: Option<String>,
-    #[serde(default)]
-    pub special_type: Option<i64>,
-    #[serde(default, rename = "englishTitle")]
-    pub english_title: Option<String>,
-    #[serde(default, deserialize_with = "de_bool_default")]
-    pub high_quality: bool,
-}
-
-impl Playlist {
-    pub fn cover(&self, size: u32) -> String {
-        let url = self
-            .cover_img_url
-            .clone()
-            .or_else(|| self.pic_url.clone())
-            .or_else(|| self.cover_url.clone())
-            .unwrap_or_default();
-        thumb(&url.replace("http://", "https://"), size)
-    }
-
-    pub fn cover_or_default(&self, size: u32) -> String {
-        let cover = self.cover(size);
-        if cover.is_empty() {
-            default_cover(size)
-        } else {
-            cover
-        }
-    }
-
-    pub fn count(&self) -> i64 {
-        self.track_count.unwrap_or(self.tracks.len() as i64)
-    }
-
-    pub fn plays(&self) -> i64 {
-        self.play_count.unwrap_or(0)
-    }
-
-    pub fn creator_name(&self) -> String {
-        self.creator
-            .as_ref()
-            .map(|c| c.nickname.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn creator_id(&self) -> i64 {
-        self.creator.as_ref().map(|c| c.user_id).unwrap_or(0)
-    }
-
-    pub fn is_private(&self) -> bool {
-        self.privacy == Some(10)
+        image_url(self.cover.as_deref().unwrap_or(""), size)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct UserProfile {
-    #[serde(default, rename = "userId", deserialize_with = "de_i64_default")]
-    pub user_id: i64,
-    #[serde(default)]
-    pub nickname: String,
-    #[serde(default, rename = "avatarUrl")]
-    pub avatar_url: String,
-    #[serde(default)]
-    pub signature: Option<String>,
-    #[serde(default, rename = "vipType", deserialize_with = "de_opt_i64")]
-    pub vip_type: Option<i64>,
-    #[serde(default)]
-    pub gender: Option<i64>,
-    #[serde(default)]
-    pub province: Option<i64>,
-    #[serde(default)]
-    pub city: Option<i64>,
-}
-
-impl UserProfile {
-    pub fn avatar(&self, size: u32) -> String {
-        if self.avatar_url.is_empty() {
-            "http://s4.music.126.net/style/web2/img/default/default_avatar.jpg?param=60y60"
-                .to_string()
-        } else {
-            thumb(&self.avatar_url.replace("http://", "https://"), size)
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct Album {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_i64_default")]
     pub id: i64,
-    #[serde(default)]
+    #[serde(default, rename = "title")]
     pub name: String,
-    #[serde(default, rename = "picUrl")]
-    pub pic_url: Option<String>,
-    #[serde(default, rename = "publishTime", deserialize_with = "de_opt_i64")]
+    #[serde(default)]
+    pub cover: Option<String>,
+    /// Total running time in seconds.
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub duration: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub number_of_tracks: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub number_of_videos: i64,
+    /// Number of discs.
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub number_of_volumes: i64,
+    /// Epoch milliseconds of the release date.
+    #[serde(default, deserialize_with = "de_opt_i64")]
     pub publish_time: Option<i64>,
     #[serde(default)]
-    pub artist: Option<ArtistRef>,
-    #[serde(default, deserialize_with = "de_vec_default")]
-    pub artists: Vec<ArtistRef>,
-    #[serde(default, deserialize_with = "de_vec_default")]
-    pub songs: Vec<Track>,
+    pub copyright: Option<String>,
     #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub company: Option<String>,
+    pub label: Option<String>,
+    /// `ALBUM`, `EP`, `SINGLE`, `EP/Single` (unknown which of the two) or
+    /// empty when the listing did not say.
     #[serde(default, rename = "type")]
     pub kind: String,
-    #[serde(default, deserialize_with = "de_opt_i64")]
-    pub size: Option<i64>,
-    #[serde(default, deserialize_with = "de_opt_i64")]
-    pub mark: Option<i64>,
     #[serde(default)]
-    pub info: Option<serde_json::Value>,
-    #[serde(default, rename = "subType")]
-    pub sub_type: Option<String>,
+    pub version: Option<String>,
+    #[serde(default)]
+    pub explicit: bool,
+    #[serde(default)]
+    pub allow_streaming: bool,
+    #[serde(default)]
+    pub stream_ready: bool,
+    #[serde(default)]
+    pub audio_quality: Option<String>,
+    #[serde(default, deserialize_with = "de_vec_default")]
+    pub artists: Vec<Artist>,
+    /// Only filled by the album detail endpoint.
+    #[serde(default)]
+    pub songs: Vec<Track>,
+    /// Review text, when TIDAL has one.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Filled by the server for a logged-in user: album is in the collection.
+    #[serde(default)]
+    pub subscribed: bool,
 }
 
 impl Album {
     pub fn cover(&self, size: u32) -> String {
-        thumb(
-            self.pic_url
-                .as_deref()
-                .unwrap_or("")
-                .replace("http://", "https://")
-                .as_str(),
-            size,
-        )
+        image_url(self.cover.as_deref().unwrap_or(""), size)
     }
 
     pub fn cover_or_default(&self, size: u32) -> String {
-        let cover = self.cover(size);
-        if cover.is_empty() {
-            default_cover(size)
-        } else {
-            cover
-        }
+        non_empty_or(self.cover(size), DEFAULT_COVER)
     }
 
     pub fn artist_name(&self) -> String {
-        if let Some(a) = &self.artist
-            && !a.name.is_empty()
-        {
-            return a.name.clone();
-        }
-        self.artists
-            .iter()
-            .map(|a| a.name.clone())
-            .collect::<Vec<_>>()
-            .join(" / ")
+        join_names(self.artists.iter().map(|a| a.name.as_str()))
     }
 
     pub fn artist_id(&self) -> i64 {
-        self.artist
-            .as_ref()
-            .map(|a| a.id)
-            .or_else(|| self.artists.first().map(|a| a.id))
-            .unwrap_or(0)
+        self.artists.first().map(|a| a.id).unwrap_or(0)
     }
 
+    /// Human readable release type for cards and headers.
     pub fn display_type(&self) -> String {
         match self.kind.as_str() {
+            "EP" => "EP".to_string(),
+            "SINGLE" => "Single".to_string(),
             "EP/Single" => {
-                if self.size.unwrap_or(0) <= 1 {
+                if self.number_of_tracks <= 1 {
                     "Single".to_string()
                 } else {
                     "EP".to_string()
                 }
             }
-            "Single" => "Single".to_string(),
-            "专辑" => "Album".to_string(),
-            "" => "Album".to_string(),
-            other => other.to_string(),
+            _ => "Album".to_string(),
         }
     }
 
     pub fn is_explicit(&self) -> bool {
-        self.mark
-            .map(|m| (m & 1_048_576) == 1_048_576)
-            .unwrap_or(false)
+        self.explicit
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MvCreator {
-    #[serde(default, rename = "userId", deserialize_with = "de_i64_default")]
-    pub user_id: i64,
-    #[serde(default, rename = "userName")]
-    pub user_name: String,
-}
+// ---------------- tracks ----------------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Mv {
-    #[serde(default)]
-    pub id: i64,
-    #[serde(default)]
-    pub vid: Option<String>,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub cover: Option<String>,
-    #[serde(default, rename = "coverUrl")]
-    pub cover_url: Option<String>,
-    #[serde(default)]
-    pub imgurl16v9: Option<String>,
-    #[serde(default, rename = "artistId", deserialize_with = "de_opt_i64")]
-    pub artist_id: Option<i64>,
-    #[serde(default, rename = "artistName")]
-    pub artist_name: Option<String>,
-    #[serde(default, deserialize_with = "de_vec_default")]
-    pub creator: Vec<MvCreator>,
-    #[serde(default, rename = "playCount", deserialize_with = "de_parse_i64")]
-    pub play_count: Option<i64>,
-    #[serde(default, rename = "publishTime")]
-    pub publish_time: Option<serde_json::Value>,
-    #[serde(default, deserialize_with = "de_bool_default")]
-    pub subed: bool,
-    #[serde(default)]
-    pub duration: Option<String>,
-    #[serde(default, deserialize_with = "de_vec_default")]
-    pub brs: Vec<MvBr>,
-    #[serde(default)]
-    pub desc: Option<String>,
-}
-
-fn de_parse_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(match value {
-        Some(serde_json::Value::Number(n)) => {
-            n.as_i64().or_else(|| n.as_f64().map(|f| f.round() as i64))
-        }
-        Some(serde_json::Value::String(s)) => s.trim().parse::<i64>().ok(),
-        _ => None,
-    })
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MvBr {
+#[serde(rename_all = "camelCase")]
+pub struct Track {
     #[serde(default, deserialize_with = "de_i64_default")]
-    pub br: i64,
+    pub id: i64,
+    #[serde(default, rename = "title")]
+    pub name: String,
+    /// Edition note such as `Remastered` or `Live`.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Running time in seconds.
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub duration: i64,
+    #[serde(default, deserialize_with = "de_bool_default")]
+    pub explicit: bool,
+    #[serde(default, deserialize_with = "de_bool_default")]
+    pub allow_streaming: bool,
+    #[serde(default, deserialize_with = "de_bool_default")]
+    pub stream_ready: bool,
+    #[serde(default, deserialize_with = "de_bool_default")]
+    pub premium_only: bool,
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub track_number: Option<i64>,
+    /// Disc number.
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub volume_number: Option<i64>,
+    #[serde(default)]
+    pub audio_quality: Option<String>,
+    #[serde(default, deserialize_with = "de_vec_default")]
+    pub artists: Vec<Artist>,
+    #[serde(default)]
+    pub album: Option<AlbumRef>,
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub popularity: Option<i64>,
+    #[serde(default)]
+    pub isrc: Option<String>,
+    #[serde(default)]
+    pub copyright: Option<String>,
+    /// Position inside the list the track was loaded from, when known.
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub index: Option<i64>,
 }
 
-impl Mv {
-    pub fn mv_id(&self) -> i64 {
-        if self.id != 0 {
-            self.id
-        } else {
-            self.vid
-                .as_deref()
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(0)
-        }
+impl Track {
+    pub fn artist_refs(&self) -> &[Artist] {
+        &self.artists
     }
 
-    pub fn display_name(&self) -> String {
-        self.name
-            .clone()
-            .or_else(|| self.title.clone())
+    pub fn artist_names(&self) -> String {
+        join_names(self.artists.iter().map(|a| a.name.as_str()))
+    }
+
+    pub fn artist_ids(&self) -> Vec<i64> {
+        self.artists.iter().map(|a| a.id).collect()
+    }
+
+    pub fn album_ref(&self) -> Option<&AlbumRef> {
+        self.album.as_ref()
+    }
+
+    pub fn album_name(&self) -> String {
+        self.album
+            .as_ref()
+            .map(|a| a.name.clone())
             .unwrap_or_default()
     }
 
-    pub fn cover_url(&self, size: u32) -> String {
-        let url = self
-            .imgurl16v9
-            .clone()
-            .or_else(|| self.cover.clone())
-            .or_else(|| self.cover_url.clone())
-            .unwrap_or_default();
-        if url.is_empty() {
-            return default_cover(size);
-        }
-        let https = url.replace("http://", "https://");
-        if size == 464 {
-            format!("{https}?param=464y260")
+    pub fn album_id(&self) -> i64 {
+        self.album.as_ref().map(|a| a.id).unwrap_or(0)
+    }
+
+    pub fn cover(&self, size: u32) -> String {
+        self.album
+            .as_ref()
+            .map(|a| a.cover(size))
+            .unwrap_or_default()
+    }
+
+    pub fn cover_or_default(&self, size: u32) -> String {
+        non_empty_or(self.cover(size), DEFAULT_COVER)
+    }
+
+    pub fn duration_ms(&self) -> i64 {
+        self.duration * 1000
+    }
+
+    pub fn explicit(&self) -> bool {
+        self.explicit
+    }
+
+    /// Disc the track belongs to; albums always have at least disc 1.
+    pub fn disc(&self) -> i64 {
+        self.volume_number.filter(|d| *d > 0).unwrap_or(1)
+    }
+
+    /// The edition note, when there is one.
+    pub fn sub_title(&self) -> String {
+        self.version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// A track can only be streamed with a playback-capable login and when
+    /// TIDAL allows streaming it at all.
+    pub fn is_playable(&self, can_stream: bool) -> bool {
+        can_stream && self.allow_streaming && self.stream_ready
+    }
+
+    pub fn unplayable_reason(&self) -> &'static str {
+        if !self.allow_streaming || !self.stream_ready {
+            "暂不可用"
         } else {
-            thumb(&https, size)
-        }
-    }
-
-    pub fn artist(&self) -> (i64, String) {
-        if let Some(name) = &self.artist_name {
-            return (self.artist_id.unwrap_or(0), name.clone());
-        }
-        if let Some(c) = self.creator.first() {
-            return (c.user_id, c.user_name.clone());
-        }
-        (0, String::new())
-    }
-
-    pub fn publish_time_text(&self) -> String {
-        match &self.publish_time {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(serde_json::Value::Number(n)) => n.to_string(),
-            _ => String::new(),
+            "登录后播放"
         }
     }
 }
+
+fn join_names<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<String> = names
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect();
+    if names.is_empty() {
+        "未知歌手".to_string()
+    } else {
+        names.join(" / ")
+    }
+}
+
+fn non_empty_or(value: String, fallback: &str) -> String {
+    if value.is_empty() {
+        fallback.to_string()
+    } else {
+        value
+    }
+}
+
+// ---------------- playlists & mixes ----------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistCreator {
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub picture: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    /// Playlist UUID, or the mix id for mixes.
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, rename = "title")]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Short second line (mix subtitle or promoted artists).
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    /// Square artwork UUID.
+    #[serde(default)]
+    pub cover: Option<String>,
+    /// 3:2 artwork UUID.
+    #[serde(default)]
+    pub wide_image: Option<String>,
+    /// Ready-made artwork URL (mixes); wins over the UUIDs when present.
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub number_of_tracks: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub number_of_videos: i64,
+    /// Total running time in seconds.
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub duration: i64,
+    #[serde(default)]
+    pub creator: Option<PlaylistCreator>,
+    /// Epoch milliseconds of the creation / last change.
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub created_time: Option<i64>,
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub update_time: Option<i64>,
+    /// `EDITORIAL`, `USER`, `ARTIST` …
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub public: bool,
+    /// First page of tracks, filled by the detail endpoint.
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    /// Number of source-list entries represented by `tracks` and omitted videos.
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub loaded_items: i64,
+    /// Number of items in the whole list.
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub total: i64,
+    /// Filled by the server for a logged-in user.
+    #[serde(default)]
+    pub subscribed: bool,
+    /// TIDAL "mix" (personalized radio) rather than a regular playlist.
+    #[serde(default)]
+    pub is_mix: bool,
+}
+
+impl Playlist {
+    /// Playlist artwork at about `size` pixels, preferring the square crop.
+    pub fn cover(&self, size: u32) -> String {
+        if let Some(url) = self.image_url.as_deref().filter(|u| !u.is_empty()) {
+            return url.to_string();
+        }
+        if let Some(uuid) = self.cover.as_deref().filter(|u| !u.is_empty()) {
+            return image_url(uuid, size);
+        }
+        wide_image_url(self.wide_image.as_deref().unwrap_or(""), size)
+    }
+
+    pub fn cover_or_default(&self, size: u32) -> String {
+        non_empty_or(self.cover(size), DEFAULT_COVER)
+    }
+
+    pub fn count(&self) -> i64 {
+        if self.number_of_tracks > 0 {
+            self.number_of_tracks
+        } else {
+            self.total
+        }
+    }
+
+    pub fn creator_name(&self) -> String {
+        match self.creator.as_ref().map(|c| c.name.trim()) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => "TIDAL".to_string(),
+        }
+    }
+
+    /// TIDAL user id of the creator; `0` for TIDAL's own editorial playlists.
+    pub fn creator_id(&self) -> i64 {
+        self.creator.as_ref().map(|c| c.id).unwrap_or(0)
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.kind == "USER" && !self.public
+    }
+}
+
+// ---------------- videos ----------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Video {
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub id: i64,
+    #[serde(default, rename = "title")]
+    pub name: String,
+    #[serde(default)]
+    pub image_id: Option<String>,
+    /// Running time in seconds.
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub duration: i64,
+    /// Epoch milliseconds of the release date.
+    #[serde(default, deserialize_with = "de_opt_i64")]
+    pub publish_time: Option<i64>,
+    #[serde(default)]
+    pub quality: Option<String>,
+    #[serde(default, deserialize_with = "de_bool_default")]
+    pub explicit: bool,
+    #[serde(default, deserialize_with = "de_bool_default")]
+    pub stream_ready: bool,
+    #[serde(default, deserialize_with = "de_bool_default")]
+    pub allow_streaming: bool,
+    #[serde(default, deserialize_with = "de_vec_default")]
+    pub artists: Vec<Artist>,
+    #[serde(default)]
+    pub album: Option<AlbumRef>,
+    /// e.g. `Music Video`
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    /// Filled by the server for a logged-in user: video is in the collection.
+    #[serde(default)]
+    pub liked: bool,
+}
+
+impl Video {
+    pub fn display_name(&self) -> String {
+        self.name.clone()
+    }
+
+    /// 3:2 thumbnail at about `size` pixels wide.
+    pub fn cover_url(&self, size: u32) -> String {
+        wide_image_url(self.image_id.as_deref().unwrap_or(""), size)
+    }
+
+    /// 3:2 thumbnail, or the placeholder when the video has none.
+    pub fn cover_or_default(&self, size: u32) -> String {
+        non_empty_or(self.cover_url(size), DEFAULT_COVER)
+    }
+
+    /// Release date as `YYYY年MM月DD日`; empty when unknown.
+    pub fn publish_date(&self) -> String {
+        self.publish_time
+            .filter(|ms| *ms > 0)
+            .map(crate::format_date_ms)
+            .unwrap_or_default()
+    }
+
+    /// `(artist id, artist names)` of the main artist.
+    pub fn artist(&self) -> (i64, String) {
+        let first = self.artists.first();
+        (
+            first.map(|a| a.id).unwrap_or(0),
+            join_names(self.artists.iter().map(|a| a.name.as_str())),
+        )
+    }
+}
+
+// ---------------- users ----------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Subscription {
+    /// e.g. `HIFI_PLUS`, `HIFI`, `FREE_TRIAL`
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub expires: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub id: i64,
+    /// Display name: username, else first and last name.
+    #[serde(default)]
+    pub nickname: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub picture: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub subscription: Option<Subscription>,
+}
+
+impl UserProfile {
+    /// Profile picture at about `size` pixels.
+    pub fn avatar(&self, size: u32) -> String {
+        non_empty_or(
+            image_url(self.picture.as_deref().unwrap_or(""), size),
+            DEFAULT_AVATAR,
+        )
+    }
+}
+
+// ---------------- lyrics ----------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LyricPayload {
+    #[serde(default)]
+    pub lrc: Option<LyricText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LyricText {
+    #[serde(default)]
+    pub lyric: String,
+}
+
+// ---------------- editorial pages ----------------
+
+/// One item of an editorial module.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PageItem {
+    Playlist(Playlist),
+    Album(Album),
+    Track(Track),
+    Artist(Artist),
+    Video(Video),
+    /// Link to another editorial page (genres, moods, decades …).
+    Link(PageLink),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PageLink {
+    pub title: String,
+    /// Path of the linked page, e.g. `pages/genre_pop`.
+    pub path: String,
+    /// Artwork UUID, when the link has one.
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
+/// One group of the explore page's links: 流派, 心情与场景, 年代 …
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PageLinkGroup {
+    pub title: String,
+    pub links: Vec<PageLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PageModule {
+    /// TIDAL module type, e.g. `PLAYLIST_LIST`, `ALBUM_LIST`.
+    pub kind: String,
+    pub title: String,
+    pub items: Vec<PageItem>,
+    /// Number of items in the whole module.
+    pub total: i64,
+    /// Paging endpoint for the rest of this module's items.
+    #[serde(default)]
+    pub data_path: Option<String>,
+    /// Page holding the full module, when TIDAL offers a "view all".
+    #[serde(default)]
+    pub more_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub title: String,
+    pub modules: Vec<PageModule>,
+}
+
+/// A page of a module's items, as returned by the paging endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PageData {
+    pub items: Vec<PageItem>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+// ---------------- collection ----------------
+
+/// Ids of everything in the user's collection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LikedIds {
+    #[serde(default)]
+    pub tracks: Vec<i64>,
+    #[serde(default)]
+    pub albums: Vec<i64>,
+    #[serde(default)]
+    pub artists: Vec<i64>,
+    #[serde(default)]
+    pub videos: Vec<i64>,
+    #[serde(default)]
+    pub playlists: Vec<String>,
+}
+
+// ---------------- genres ----------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Genre {
+    pub name: String,
+    /// Path segment used by the genre listings, e.g. `Hiphop`.
+    pub path: String,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub has_playlists: bool,
+    #[serde(default)]
+    pub has_albums: bool,
+    #[serde(default)]
+    pub has_tracks: bool,
+    #[serde(default)]
+    pub has_videos: bool,
+}
+
+// ---------------- search ----------------
+
+/// One page of a list endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemsPage<T> {
+    pub items: Vec<T>,
+    /// Source positions consumed when some entries could not be hydrated.
+    #[serde(default)]
+    pub loaded_items: usize,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+impl<T> ItemsPage<T> {
+    pub fn source_len(&self) -> usize {
+        self.loaded_items.max(self.items.len())
+    }
+
+    /// Whether another page follows this one.
+    pub fn has_more(&self) -> bool {
+        self.offset.saturating_add(self.source_len() as i64) < self.total
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    #[serde(default)]
+    pub tracks: ItemsPage<Track>,
+    #[serde(default)]
+    pub albums: ItemsPage<Album>,
+    #[serde(default)]
+    pub artists: ItemsPage<Artist>,
+    #[serde(default)]
+    pub playlists: ItemsPage<Playlist>,
+    #[serde(default)]
+    pub videos: ItemsPage<Video>,
+}
+
+// ---------------- formatting ----------------
 
 pub fn format_duration(ms: i64) -> String {
     if ms <= 0 {
@@ -723,108 +846,25 @@ pub fn format_track_time(seconds: f64) -> String {
     format!("{}:{:02}", total / 60, total % 60)
 }
 
-pub fn format_count(n: i64) -> String {
-    if n >= 100_000_000 {
-        format!("{:.1}亿", n as f64 / 100_000_000.0)
-    } else if n >= 10_000 {
-        format!("{:.1}万", n as f64 / 10_000.0)
-    } else {
-        n.to_string()
-    }
-}
-
-/// Mirrors YesPlayMusic's zh-CN `formatPlayCount` filter (floor at fixed
-/// precision depending on magnitude).
-pub fn format_play_count(count: i64) -> String {
-    if count <= 0 {
+/// `YYYY年MM月DD日` (UTC); empty for a missing date.
+pub fn format_date_ms(ms: i64) -> String {
+    if ms <= 0 {
         return String::new();
     }
-    if count > 100_000_000 {
-        let value = ((count as f64 / 100_000_000.0) * 100.0).floor() / 100.0;
-        format!("{}亿", trim_float(value))
-    } else if count > 100_000 {
-        let value = ((count as f64 / 10_000.0) * 10.0).floor() / 10.0;
-        format!("{}万", trim_float(value))
-    } else if count > 10_000 {
-        let value = ((count as f64 / 10_000.0) * 100.0).floor() / 100.0;
-        format!("{}万", trim_float(value))
-    } else {
-        count.to_string()
-    }
+    let (year, month, day) = civil_from_days(ms.div_euclid(86_400_000));
+    format!("{year}年{month:02}月{day:02}日")
 }
 
-fn trim_float(value: f64) -> String {
-    if (value * 100.0).fract().abs() < f64::EPSILON {
-        format!("{value:.0}")
-    } else if (value * 10.0).fract().abs() < f64::EPSILON {
-        format!("{value:.1}")
-    } else {
-        format!("{value:.2}")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct LyricPayload {
-    #[serde(default)]
-    pub lrc: Option<LyricText>,
-    #[serde(default)]
-    pub tlyric: Option<LyricText>,
-    #[serde(default)]
-    pub romalrc: Option<LyricText>,
-    #[serde(default, rename = "lyricUser")]
-    pub lyric_user: Option<serde_json::Value>,
-    #[serde(default, rename = "transUser")]
-    pub trans_user: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct LyricText {
-    #[serde(default)]
-    pub lyric: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct CloudTrack {
-    #[serde(default, rename = "songId")]
-    pub song_id: i64,
-    #[serde(default, rename = "songName")]
-    pub song_name: String,
-    #[serde(default)]
-    pub album: Option<AlbumRef>,
-    #[serde(default)]
-    pub artist: Option<String>,
-    #[serde(default, rename = "simpleSong")]
-    pub simple_song: Option<Track>,
-    #[serde(default, rename = "fileSize")]
-    pub file_size: Option<i64>,
-}
-
-impl CloudTrack {
-    pub fn track(&self) -> Option<Track> {
-        self.simple_song.clone()
-    }
-
-    pub fn display_name(&self) -> String {
-        self.simple_song
-            .as_ref()
-            .map(|t| t.name.clone())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| self.song_name.clone())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct PlayRecordItem {
-    #[serde(default, rename = "playCount", deserialize_with = "de_parse_i64")]
-    pub play_count: Option<i64>,
-    #[serde(default)]
-    pub score: Option<i64>,
-    #[serde(default)]
-    pub song: Option<Track>,
-}
-
-impl PlayRecordItem {
-    pub fn plays(&self) -> i64 {
-        self.play_count.unwrap_or(0)
-    }
+/// Days since 1970-01-01 to a proleptic Gregorian date.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }

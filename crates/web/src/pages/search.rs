@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_params_map, use_query_map};
-use shared::{Album, ArtistRef, Mv, Playlist, Track};
+use shared::{Album, Artist, Playlist, Track, Video};
 
 #[component]
 pub fn SearchPage() -> impl IntoView {
@@ -177,7 +177,7 @@ pub fn SearchPage() -> impl IntoView {
                     </div>
                     {move || {
                         let list = mvs.get().and_then(|r| r.ok()).map(|(v, _)| v).unwrap_or_default();
-                        let list: Vec<Mv> = list.into_iter().take(5).collect();
+                        let list: Vec<Video> = list.into_iter().take(5).collect();
                         view! { <MvRow mvs=list /> }
                     }}
                 </div>
@@ -191,7 +191,7 @@ pub fn SearchPage() -> impl IntoView {
                     </div>
                     {move || {
                         let list = playlists.get().and_then(|r| r.ok()).map(|(v, _)| v).unwrap_or_default();
-                        let items: Vec<RowItem> = list.iter().take(12).map(|p| RowItem::playlist(p, "title")).collect();
+                        let items: Vec<RowItem> = list.iter().take(12).map(|p| RowItem::playlist(p, "creator")).collect();
                         view! {
                             <CoverRow
                                 items=items
@@ -239,9 +239,9 @@ pub fn SearchTypePage() -> impl IntoView {
 
     let tracks = RwSignal::new(Vec::<Track>::new());
     let albums = RwSignal::new(Vec::<Album>::new());
-    let artists = RwSignal::new(Vec::<ArtistRef>::new());
+    let artists = RwSignal::new(Vec::<Artist>::new());
     let playlists = RwSignal::new(Vec::<Playlist>::new());
-    let mvs = RwSignal::new(Vec::<Mv>::new());
+    let mvs = RwSignal::new(Vec::<Video>::new());
     let has_more = RwSignal::new(true);
     let loading = RwSignal::new(false);
     let seq = RwSignal::new(0u64);
@@ -378,7 +378,7 @@ pub fn SearchTypePage() -> impl IntoView {
                         view! { <MvRow mvs=list /> }.into_any()
                     }
                     SearchKind::Playlists => {
-                        let items: Vec<RowItem> = playlists.get().iter().map(|p| RowItem::playlist(p, "title")).collect();
+                        let items: Vec<RowItem> = playlists.get().iter().map(|p| RowItem::playlist(p, "creator")).collect();
                         view! {
                             <CoverRow items=items kind="playlist".to_string() />
                         }.into_any()

@@ -1,18 +1,17 @@
-use crate::api;
 use crate::components::Icon;
 use crate::store::AppCtx;
-use crate::util;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
 
-fn lastfm_name() -> Option<String> {
-    let raw = util::storage_get("lastfm")?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let name = value.get("name").and_then(|v| v.as_str())?.to_string();
-    if name.is_empty() { None } else { Some(name) }
-}
+/// The audio qualities the user can choose from: value, name and meaning.
+const QUALITIES: [(&str, &str, &str); 4] = [
+    ("low", "标准", "AAC 96kbps"),
+    ("high", "较高", "AAC 320kbps"),
+    ("lossless", "无损", "FLAC 16bit / 44.1kHz"),
+    ("hires", "Hi-Res", "FLAC 24bit · 需要 Hi-Res 登录"),
+];
 
 /// Download summary for the settings page: size / count, in-flight progress
 /// and a link to the full download manager page.
@@ -116,6 +115,69 @@ fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
     }
 }
 
+/// One TIDAL login: what it does, whether it exists, and how to add or
+/// remove it.
+#[component]
+fn LoginRow(
+    ctx: AppCtx,
+    kind: &'static str,
+    title: &'static str,
+    description: &'static str,
+    login_path: &'static str,
+) -> impl IntoView {
+    let navigate = use_navigate();
+    view! {
+        <div class="item">
+            <div class="left">
+                <div class="title">{title}</div>
+                <div class="description">{description}</div>
+            </div>
+            <div class="right">
+                {move || match ctx.account.get() {
+                    None => view! { <span></span> }.into_any(),
+                    Some(account) if account.has_login(kind) => {
+                        let ctx_logout = ctx;
+                        view! {
+                            <button on:click=move |_| {
+                                let confirmed = web_sys::window()
+                                    .and_then(|w| w.confirm_with_message("确定要退出这个登录吗？").ok())
+                                    .unwrap_or(false);
+                                if confirmed {
+                                    ctx_logout.logout(Some(kind));
+                                }
+                            }>"登出"</button>
+                        }.into_any()
+                    }
+                    Some(account) if kind == "official" && !account.can_official_login => {
+                        view! { <span>"未配置"</span> }.into_any()
+                    }
+                    Some(_) => {
+                        let navigate = navigate.clone();
+                        view! {
+                            <button on:click=move |_| navigate(login_path, Default::default())>"登录"</button>
+                        }.into_any()
+                    }
+                }}
+            </div>
+        </div>
+    }
+}
+
+/// TIDAL subscription name as the user card shows it.
+fn subscription_label(account: Option<&crate::api::Account>) -> String {
+    account
+        .and_then(|account| account.user.as_ref())
+        .and_then(|user| user.subscription.as_ref())
+        .and_then(|subscription| subscription.kind.as_deref())
+        .map(|kind| match kind {
+            "HIFI_PLUS" => "TIDAL HiFi Plus".to_string(),
+            "HIFI" => "TIDAL HiFi".to_string(),
+            "FREE_TRIAL" => "TIDAL 免费试用".to_string(),
+            other => format!("TIDAL {other}"),
+        })
+        .unwrap_or_else(|| "TIDAL".to_string())
+}
+
 #[component]
 pub fn SettingsPage() -> impl IntoView {
     let app = use_context::<AppCtx>().expect("AppCtx");
@@ -123,7 +185,6 @@ pub fn SettingsPage() -> impl IntoView {
     let user = app.user;
     let ctx_sv = StoredValue::new(app);
     let navigate = use_navigate();
-    let lastfm = RwSignal::new(lastfm_name());
 
     let update_settings = move |f: &dyn Fn(&mut crate::store::Settings)| {
         settings.update(|s| {
@@ -153,13 +214,6 @@ pub fn SettingsPage() -> impl IntoView {
         move |ev| {
             let value = event_target_value(&ev);
             update_settings(&|s| s.lang = value.clone());
-        }
-    };
-    let music_lang_change = {
-        let update_settings = update_settings.clone();
-        move |ev| {
-            let value = event_target_value(&ev);
-            update_settings(&|s| s.music_language = value.clone());
         }
     };
     let quality_change = {
@@ -197,8 +251,7 @@ pub fn SettingsPage() -> impl IntoView {
                 {move || user.get().map(|user| {
                     let avatar = user.avatar(512);
                     let nickname = user.nickname.clone();
-                    let signature = user.signature.clone().unwrap_or_default();
-                    let vip = user.vip_type.map(|v| v != 0).unwrap_or(false);
+                    let plan = subscription_label(app.account.get().as_ref());
                     let nav_logout = navigate.clone();
                     view! {
                         <div class="user">
@@ -207,30 +260,19 @@ pub fn SettingsPage() -> impl IntoView {
                                 <div class="info">
                                     <div class="nickname">{nickname}</div>
                                     <div class="extra-info">
-                                        {if vip {
-                                            view! {
-                                                <span class="vip">
-                                                    <img class="cvip" src="/img/cvip.png" alt="" />
-                                                    <span class="text">"黑胶VIP"</span>
-                                                </span>
-                                            }.into_any()
-                                        } else {
-                                            view! { <span class="text">{signature}</span> }.into_any()
-                                        }}
+                                        <span class="text">{plan}</span>
                                     </div>
                                 </div>
                             </div>
                             <div class="right">
                                 <button on:click=move |_| {
-                                    let nav = nav_logout.clone();
-                                    ctx_sv.with_value(|ctx| {
-                                        let ctx2 = ctx.clone();
-                                        spawn_local(async move {
-                                            let _ = api::logout().await;
-                                            ctx2.clear_login();
-                                            nav("/", Default::default());
-                                        });
-                                    });
+                                    let confirmed = web_sys::window()
+                                        .and_then(|w| w.confirm_with_message("确定要退出全部登录吗？").ok())
+                                        .unwrap_or(false);
+                                    if confirmed {
+                                        ctx_sv.with_value(|ctx| ctx.logout(None));
+                                        nav_logout("/", Default::default());
+                                    }
                                 }>
                                     <Icon name="logout" />"登出"
                                 </button>
@@ -238,6 +280,51 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     }
                 })}
+
+                <h3>"TIDAL 账号"</h3>
+                <div class="item">
+                    <div class="left"><div class="title">"当前状态"</div></div>
+                    <div class="right">
+                        {move || {
+                            let account = app.account.get();
+                            let text = match account {
+                                None => "正在获取…".to_string(),
+                                Some(account) if !account.logged_in => "未登录".to_string(),
+                                Some(account) if account.can_play => "已登录 · 可以播放".to_string(),
+                                Some(_) => "已登录 · 需要兼容播放或 Hi-Res 登录才能播放".to_string(),
+                            };
+                            view! { <span>{text}</span> }.into_any()
+                        }}
+                    </div>
+                </div>
+                {move || {
+                    let ctx_rows = ctx_sv.with_value(|ctx| *ctx);
+                    view! {
+                        <>
+                            <LoginRow
+                                ctx=ctx_rows
+                                kind="official"
+                                title="TIDAL 官方账号登录"
+                                description="浏览、搜索与收藏；服务器需配置官方应用"
+                                login_path="/login"
+                            />
+                            <LoginRow
+                                ctx=ctx_rows
+                                kind="device"
+                                title="兼容播放登录"
+                                description="设备码登录，可播放至无损音质"
+                                login_path="/login/device"
+                            />
+                            <LoginRow
+                                ctx=ctx_rows
+                                kind="hires"
+                                title="Hi-Res 登录"
+                                description="可播放 Hi-Res 无损音质"
+                                login_path="/login/hires"
+                            />
+                        </>
+                    }.into_any()
+                }}
 
                 <div class="item">
                     <div class="left"><div class="title">"语言"</div></div>
@@ -284,58 +371,20 @@ pub fn SettingsPage() -> impl IntoView {
                 </div>
 
                 <div class="item">
-                    <div class="left"><div class="title">"音乐语种偏好"</div></div>
-                    <div class="right">
-                        <select
-                            prop:value=move || settings.get().music_language
-                            on:change=music_lang_change
-                        >
-                            <option value="all">"无偏好"</option>
-                            <option value="zh">"华语"</option>
-                            <option value="ea">"欧美"</option>
-                            <option value="jp">"日语"</option>
-                            <option value="kr">"韩语"</option>
-                        </select>
-                    </div>
-                </div>
-
-                <div class="item">
                     <div class="left"><div class="title">"音质选择"</div></div>
                     <div class="right">
                         <select
                             prop:value=move || settings.get().music_quality
                             on:change=quality_change
                         >
-                            <option value="128000">"普通 - 128Kbps"</option>
-                            <option value="192000">"较高 - 192Kbps"</option>
-                            <option value="320000">"极高 - 320Kbps"</option>
-                            <option value="flac">"无损 - FLAC"</option>
-                            <option value="999000">"Hi-Res"</option>
+                            {QUALITIES.iter().map(|(value, name, detail)| {
+                                view! { <option value=*value>{format!("{name} - {detail}")}</option> }
+                            }).collect_view()}
                         </select>
                     </div>
                 </div>
 
                 <h3>"歌词"</h3>
-                <div class="item">
-                    <div class="left"><div class="title">"显示歌词翻译"</div></div>
-                    <div class="right">
-                        <div class="toggle">
-                            <input
-                                id="show-lyrics-translation"
-                                type="checkbox"
-                                prop:checked=move || settings.get().show_lyrics_translation
-                                on:change={
-                                    let update_settings = update_settings.clone();
-                                    move |ev| {
-                                        let checked = event_target_checked(&ev);
-                                        update_settings(&|s| s.show_lyrics_translation = checked);
-                                    }
-                                }
-                            />
-                            <label for="show-lyrics-translation"></label>
-                        </div>
-                    </div>
-                </div>
                 <div class="item">
                     <div class="left"><div class="title">"显示歌词背景"</div></div>
                     <div class="right">
@@ -385,58 +434,9 @@ pub fn SettingsPage() -> impl IntoView {
                     </div>
                 </div>
 
-                <h3>"自定义"</h3>
-                <div class="item">
-                    <div class="left">
-                        <div class="title">
-                            {move || match lastfm.get() {
-                                Some(name) => format!("已连接到 Last.fm ({name})"),
-                                None => "连接 Last.fm ".to_string(),
-                            }}
-                        </div>
-                    </div>
-                    <div class="right">
-                        {move || if lastfm.get().is_some() {
-                            view! {
-                                <button on:click=move |_| {
-                                    util::storage_remove("lastfm");
-                                    lastfm.set(None);
-                                    ctx_sv.with_value(|ctx| ctx.toast("已断开 Last.fm 连接"));
-                                }>"断开连接"</button>
-                            }.into_any()
-                        } else {
-                            view! {
-                                <button on:click=move |_| {
-                                    ctx_sv.with_value(|ctx| ctx.toast("当前构建未配置 Last.fm API Key"));
-                                }>"授权连接"</button>
-                            }.into_any()
-                        }}
-                    </div>
-                </div>
-
                 <h3>"其他"</h3>
                 <div class="item">
-                    <div class="left"><div class="title">"首页显示来自 Apple Music 的歌单"</div></div>
-                    <div class="right">
-                        <div class="toggle">
-                            <input
-                                id="show-playlists-by-apple-music"
-                                type="checkbox"
-                                prop:checked=move || settings.get().show_playlists_by_apple_music
-                                on:change={
-                                    let update_settings = update_settings.clone();
-                                    move |ev| {
-                                        let checked = event_target_checked(&ev);
-                                        update_settings(&|s| s.show_playlists_by_apple_music = checked);
-                                    }
-                                }
-                            />
-                            <label for="show-playlists-by-apple-music"></label>
-                        </div>
-                    </div>
-                </div>
-                <div class="item">
-                    <div class="left"><div class="title">"副标题使用别名"</div></div>
+                    <div class="left"><div class="title">"歌曲显示版本信息"</div></div>
                     <div class="right">
                         <div class="toggle">
                             <input
@@ -507,11 +507,9 @@ pub fn SettingsPage() -> impl IntoView {
                             prop:value=move || settings.get().download_quality
                             on:change=download_quality_change
                         >
-                            <option value="128000">"普通 - 128Kbps"</option>
-                            <option value="192000">"较高 - 192Kbps"</option>
-                            <option value="320000">"极高 - 320Kbps"</option>
-                            <option value="flac">"无损 - FLAC"</option>
-                            <option value="999000">"Hi-Res"</option>
+                            {QUALITIES.iter().map(|(value, name, detail)| {
+                                view! { <option value=*value>{format!("{name} - {detail}")}</option> }
+                            }).collect_view()}
                         </select>
                     </div>
                 </div>
@@ -538,20 +536,13 @@ pub fn SettingsPage() -> impl IntoView {
                     </div>
                 </div>
                 {move || {
-                    let ctx_dl = ctx_sv.with_value(|ctx| ctx.clone());
+                    let ctx_dl = ctx_sv.with_value(|ctx| *ctx);
                     view! { <DownloadsPanel ctx=ctx_dl /> }.into_any()
                 }}
 
                 <div class="footer">
                     <p class="author">"MADE BY "<a href="http://github.com/qier222" target="_blank" rel="noreferrer">"QIER222"</a></p>
-                    <p class="version">{format!("v{}", env!("CARGO_PKG_VERSION"))}</p>
-                    <a href="https://vercel.com/?utm_source=ohmusic&utm_campaign=oss" target="_blank" rel="noreferrer">
-                        <img
-                            height="36"
-                            src="https://www.datocms-assets.com/31049/1618983297-powered-by-vercel.svg"
-                            alt=""
-                        />
-                    </a>
+                    <p class="version">{format!("nypm4tidal v{}", env!("CARGO_PKG_VERSION"))}</p>
                 </div>
             </div>
         </div>

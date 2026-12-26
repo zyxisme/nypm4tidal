@@ -1,11 +1,12 @@
-//! NeoYPM Rust frontend (Leptos 0.8 CSR + WASM, Chrome 99 target).
-//! UI design mirrors YesPlayMusic v0.4.x (NetEase Music edition).
+//! nypm4tidal frontend (Leptos 0.8 CSR + WASM, Chrome 99 target).
+//! UI design mirrors YesPlayMusic v0.4.x; the music comes from TIDAL.
 
 mod api;
 mod cache;
 mod components;
 mod downloads;
 mod lyrics;
+mod mse;
 mod pages;
 mod player;
 mod store;
@@ -41,6 +42,7 @@ fn App() -> impl IntoView {
     player::restore_player(&ctx);
     player::spawn_ticker(ctx.clone());
     ctx.refresh_account();
+    ctx.load_explore_categories();
     ctx.refresh_downloaded_ids();
     // Downloads interrupted by a reload or a closed tab come back as
     // retryable entries on the downloads page.
@@ -146,12 +148,10 @@ fn AppShell() -> impl IntoView {
                     <Route path=path!("/downloads") view=DownloadsPage />
                     <Route path=path!("/library/liked-songs") view=LikedSongsPage />
                     <Route path=path!("/daily") view=DailyPage />
-                    <Route path=path!("/daily/songs") view=DailyPage />
                     <Route path=path!("/login") view=LoginPage />
-                    <Route path=path!("/login/account") view=LoginAccountPage />
-                    <Route path=path!("/login/username") view=LoginUsernamePage />
+                    <Route path=path!("/login/device") view=LoginDevicePage />
+                    <Route path=path!("/login/hires") view=LoginHiresPage />
                     <Route path=path!("/settings") view=SettingsPage />
-                    <Route path=path!("/lastfm/callback") view=LastfmCallbackPage />
                 </Routes>
             </main>
             <PlayerBar />

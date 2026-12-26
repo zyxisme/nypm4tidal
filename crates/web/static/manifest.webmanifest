@@ -1,7 +1,7 @@
 {
-  "name": "YesPlayMusic",
-  "short_name": "YesPlayMusic",
-  "description": "高颜值的第三方网易云播放器（NeoYPM Rust 重写版）",
+  "name": "nypm4tidal",
+  "short_name": "nypm4tidal",
+  "description": "高颜值的第三方 TIDAL 播放器",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

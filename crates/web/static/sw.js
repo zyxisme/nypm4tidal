@@ -1,14 +1,14 @@
-/* NeoYPM service worker: cache static shell, never cache /api.
+/* nypm4tidal service worker: cache static shell, never cache /api.
  *
- * This worker only manages Cache Storage entries named `neoypm-shell-*`.
- * User song downloads live in IndexedDB (database `neoypm`) and are never
+ * This worker only manages Cache Storage entries named `nypm4tidal-shell-*`.
+ * User song downloads live in IndexedDB (database `nypm4tidal`) and are never
  * touched here: they survive app upgrades by design. */
-var CACHE = 'neoypm-shell-__BUILD_VERSION__';
+var CACHE = 'nypm4tidal-shell-__BUILD_VERSION__';
 var SHELL = [
   '/',
   '/styles.css',
-  '/neoypm.js?v=__BUILD_VERSION__',
-  '/neoypm_bg.wasm?v=__BUILD_VERSION__',
+  '/nypm4tidal.js?v=__BUILD_VERSION__',
+  '/nypm4tidal_bg.wasm?v=__BUILD_VERSION__',
   '/manifest.webmanifest',
   '/icons/logo.png',
   '/icons/favicon-32x32.png',
@@ -29,7 +29,7 @@ self.addEventListener('activate', function (event) {
       return Promise.all(
         keys
           .filter(function (k) {
-            return k !== CACHE;
+            return k.startsWith('nypm4tidal-shell-') && k !== CACHE;
           })
           .map(function (k) {
             return caches.delete(k);

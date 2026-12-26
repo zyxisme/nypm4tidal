@@ -15,7 +15,6 @@ use web_sys::{Request, Response};
 use crate::api;
 use crate::cache::{self, SongMeta};
 use crate::store::AppCtx;
-use serde_json::Value;
 
 static DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -76,9 +75,6 @@ fn tab_id() -> String {
 pub enum DownloadError {
     /// The user cancelled, or the tab went away.
     Cancelled,
-    /// NetEase only offers a preview clip for this song with the current
-    /// account; nothing was stored.
-    TrialOnly,
     Other(String),
 }
 
@@ -86,15 +82,15 @@ impl std::fmt::Display for DownloadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cancelled => write!(f, "已取消"),
-            Self::TrialOnly => write!(f, "仅能获取试听片段，无法下载完整歌曲"),
             Self::Other(message) => write!(f, "{message}"),
         }
     }
 }
 
-/// Fetch a binary resource over CORS (NetEase CDN allows `*` origins). Reads
-/// the body as a stream so `on_progress` can report how many bytes have
-/// arrived; the whole file is held in memory before being written to IDB.
+/// Fetch a binary resource and read the body as a stream so `on_progress`
+/// can report how many bytes have arrived; the whole file is held in memory
+/// before it is written to IDB. Audio comes same-origin through the media
+/// proxy, TIDAL's image CDN allows any origin.
 async fn fetch_binary(
     url: &str,
     signal: Option<&web_sys::AbortSignal>,
@@ -157,6 +153,52 @@ async fn fetch_binary(
     Ok(out)
 }
 
+/// The audio of a track as one byte string: the file itself, or for a DASH
+/// stream the init segment followed by every media segment, which together
+/// are a complete fragmented MP4. `on_progress` gets the fraction done.
+async fn fetch_audio(
+    playback: &api::Playback,
+    signal: Option<&web_sys::AbortSignal>,
+    mut on_progress: impl FnMut(f64),
+) -> Result<Vec<u8>, DownloadError> {
+    if let Some(url) = playback.url.as_deref().filter(|_| !playback.is_dash()) {
+        return fetch_binary(url, signal, |received, total| {
+            let fraction = match total {
+                Some(total) if total > 0 => received as f64 / total as f64,
+                // Unknown length: creep forward with a soft cap.
+                _ => (received as f64 / 60_000_000.0).min(0.85),
+            };
+            on_progress(fraction);
+        })
+        .await;
+    }
+    let init = playback.init.clone().unwrap_or_default();
+    let count = (playback.segments.len() + 1).max(1) as f64;
+    let mut out = fetch_binary(&init, signal, |_, _| {}).await?;
+    // Segments of one stream are about the same size; the first one that
+    // arrived is the yardstick for the ones that follow.
+    let mut yardstick = 0u64;
+    on_progress(1.0 / count);
+    for (index, segment) in playback.segments.iter().enumerate() {
+        let bytes = fetch_binary(&segment.url, signal, |received, total| {
+            let expected = total.filter(|total| *total > 0).or(if yardstick > 0 {
+                Some(yardstick)
+            } else {
+                None
+            });
+            let part = expected
+                .map(|expected| (received as f64 / expected as f64).min(1.0))
+                .unwrap_or(0.0);
+            on_progress((index as f64 + 1.0 + part) / count);
+        })
+        .await?;
+        yardstick = bytes.len() as u64;
+        out.extend_from_slice(&bytes);
+    }
+    on_progress(1.0);
+    Ok(out)
+}
+
 /// Classify a rejected fetch as a cancellation when the abort signal fired.
 fn fetch_error(e: JsValue, signal: Option<&web_sys::AbortSignal>) -> DownloadError {
     if signal.is_some_and(|s| s.aborted()) {
@@ -175,19 +217,15 @@ async fn fetch_optional(url: &str, signal: Option<&web_sys::AbortSignal>) -> Opt
     fetch_binary(url, signal, |_, _| {}).await.ok()
 }
 
-fn track_from_value(value: &Value) -> Option<shared::Track> {
-    serde_json::from_value(value.clone()).ok()
-}
-
 fn fallback_track(id: i64, name: &str, artists: &str) -> shared::Track {
     let artist_name = artists.split('/').next().unwrap_or("").trim().to_string();
     shared::Track {
         id,
         name: name.to_string(),
-        ar: if artist_name.is_empty() {
+        artists: if artist_name.is_empty() {
             Vec::new()
         } else {
-            vec![shared::ArtistRef {
+            vec![shared::Artist {
                 name: artist_name,
                 ..Default::default()
             }]
@@ -196,24 +234,13 @@ fn fallback_track(id: i64, name: &str, artists: &str) -> shared::Track {
     }
 }
 
-/// Strip NetEase's `?param=WxH` resize suffix so the full-size image is
-/// requested, and upgrade to https.
-fn original_image_url(url: &str) -> String {
-    let https = url.replace("http://", "https://");
-    match (https.find("?param="), https.find("&param=")) {
-        (Some(i), _) | (_, Some(i)) => https[..i].to_string(),
-        _ => https,
-    }
-}
-
-/// MIME type for playing back a stored file, by the format NetEase reported.
+/// MIME type for playing back a stored file, by its container.
 fn audio_mime(format: &str) -> &'static str {
     match format.to_uppercase().as_str() {
         "FLAC" => "audio/flac",
-        "OGG" => "audio/ogg",
-        "WAV" => "audio/wav",
-        "AAC" | "M4A" => "audio/mp4",
-        _ => "audio/mpeg",
+        "AAC" | "M4A" | "MP4" => "audio/mp4",
+        "MP3" => "audio/mpeg",
+        _ => "audio/mp4",
     }
 }
 
@@ -337,9 +364,8 @@ pub async fn download_song(ctx: &AppCtx, song_id: i64) -> Result<(), DownloadErr
             COVER_MISS.with(|m| m.borrow_mut().clear());
             ctx.refresh_downloaded_ids();
         }
-        // Neither a cancellation nor a preview-only song can succeed on
-        // retry, so they leave no task behind.
-        Err(DownloadError::Cancelled | DownloadError::TrialOnly) => {
+        // A cancellation is not a failure to retry, so it leaves no task.
+        Err(DownloadError::Cancelled) => {
             let _ = cache::remove_task(song_id).await;
             tasks.update(|list| list.retain(|t| t.id != task_id));
         }
@@ -370,46 +396,18 @@ async fn perform_download(
     _owner: &str,
 ) -> Result<(), DownloadError> {
     let signal = abort.map(|a| a.signal());
-    let br = ctx
-        .settings
-        .get_untracked()
-        .download_quality_br()
-        .to_string();
-    let url_value = match api::fetch_song_url_value(song_id, &br).await {
-        Ok(value) => value,
+    let quality = ctx.settings.get_untracked().download_quality.clone();
+    let playback = match api::fetch_playback(song_id, &quality).await {
+        Ok(playback) => playback,
         Err(e) => return Err(DownloadError::Other(e)),
     };
-    let audio_url = url_value
-        .get("url")
-        .and_then(|u| u.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            DownloadError::Other("该歌曲暂无可用音源（可能需要登录或受版权限制）".to_string())
-        })?
-        .replace("http://", "https://");
-    let audio_br = url_value.get("br").and_then(|b| b.as_u64()).unwrap_or(0) as u32;
-    let audio_type = url_value
-        .get("type")
-        .and_then(|t| t.as_str())
-        .unwrap_or("MP3")
-        .to_string();
-    // NetEase hands out a short preview (`freeTrialInfo`) when the account
-    // cannot play the full song. Never store that as a download.
-    if url_value.get("freeTrialInfo").is_some_and(|v| !v.is_null()) {
-        return Err(DownloadError::TrialOnly);
-    }
 
     sync_task(ctx, task_id, true, |t| t.audio_started = true);
 
     // 1. Audio bytes (bulk of the work).
-    let audio = fetch_binary(&audio_url, signal.as_ref(), |received, total| {
-        // Audio dominates the download: map bytes to 10–80 %. Unknown or zero
-        // length: creep forward with a soft cap.
-        let fraction = match total {
-            Some(t) if t > 0 => received as f64 / t as f64,
-            _ => (received as f64 / 12_000_000.0).min(0.85),
-        };
-        let percent = 10.0 + (fraction * 70.0).min(70.0);
+    let audio = fetch_audio(&playback, signal.as_ref(), |fraction| {
+        // Audio dominates the download: map progress to 10–80 %.
+        let percent = 10.0 + (fraction.clamp(0.0, 1.0) * 70.0).min(70.0);
         sync_task(ctx, task_id, false, |t| t.progress = percent as u8);
     })
     .await?;
@@ -421,25 +419,25 @@ async fn perform_download(
 
     // 2. Side resources. None of these is fatal: a song whose cover could
     //    not be fetched is still a complete download.
-    let track: shared::Track = track_hint
-        .or_else(|| track_from_value(&url_value))
-        .unwrap_or_else(|| fallback_track(song_id, name, artists));
+    let track: shared::Track = track_hint.unwrap_or_else(|| fallback_track(song_id, name, artists));
     let lyric_payload = api::fetch_lyric_full(song_id).await.ok();
     let album_id = track.album_id();
     let album_info = fetch_album_info(album_id).await;
 
-    // Full-size cover first; fall back to the 512px thumbnail when the
+    // Full-size cover first; fall back to the 640px thumbnail when the
     // original is missing or too large to keep.
     let cover_bytes = {
-        let full = original_image_url(
-            &track
-                .album_ref()
-                .and_then(|a| a.pic_url.clone())
-                .unwrap_or_default(),
-        );
-        let mut bytes = fetch_optional(&full, signal.as_ref()).await;
+        let full = track.album_ref().map(|a| a.cover(1280)).unwrap_or_default();
+        let mut bytes = if full.is_empty() {
+            None
+        } else {
+            fetch_optional(&full, signal.as_ref()).await
+        };
         if bytes.is_none() {
-            bytes = fetch_optional(&track.cover_or_default(512), signal.as_ref()).await;
+            let thumb = track.cover(640);
+            if !thumb.is_empty() {
+                bytes = fetch_optional(&thumb, signal.as_ref()).await;
+            }
         }
         bytes
     };
@@ -462,10 +460,11 @@ async fn perform_download(
         },
         album: track.album_name(),
         album_id,
-        url: audio_url,
-        br: if audio_br > 0 { audio_br / 1000 } else { 320 },
+        quality: playback.quality_label(),
+        bit_depth: playback.bit_depth.map(|b| b as u32),
+        sample_rate: playback.sample_rate.map(|s| s as u32),
         size: audio_len,
-        format: audio_type,
+        format: playback.format().to_uppercase(),
         downloaded_at: api::now_ms(),
         artist_ids: track.artist_ids(),
         track,
@@ -528,8 +527,7 @@ async fn download_artist_images(track: &shared::Track, signal: Option<&web_sys::
 // ---------- cached playback / lyric helpers ----------
 
 /// Turn cached audio bytes into a playable object URL. The MIME type is
-/// derived from the format NetEase reported so FLAC/OGG files are not
-/// mislabelled as MP3.
+/// derived from the stored container so FLAC files are not mislabelled.
 pub fn audio_object_url_for(bytes: &[u8], format: &str) -> Option<String> {
     let parts = js_sys::Array::new();
     parts.push(js_sys::Uint8Array::from(bytes).as_ref());
@@ -838,8 +836,6 @@ pub fn clear_downloads(ctx: &AppCtx) {
 pub fn lyric_state(payload: shared::LyricPayload) -> crate::store::LyricState {
     crate::store::LyricState {
         lrc: payload.lrc.map(|l| l.lyric).unwrap_or_default(),
-        tlyric: payload.tlyric.map(|l| l.lyric).unwrap_or_default(),
-        romalrc: payload.romalrc.map(|l| l.lyric).unwrap_or_default(),
     }
 }
 
@@ -982,20 +978,16 @@ pub fn forget_all_local_images() {
 /// "Download all" for a playlist or album. Confirms the count first, then
 /// queues every song (the whole playlist, including tracks that are not
 /// loaded on the page yet) and reports a summary when done.
-pub fn download_playlist(ctx: &AppCtx, playlist_id: i64) {
+pub fn download_playlist(ctx: &AppCtx, playlist_id: &str) {
     let ctx = *ctx;
+    let playlist_id = playlist_id.to_string();
     spawn_local(async move {
-        let playlist = match api::fetch_playlist(playlist_id).await {
-            Ok(playlist) => playlist,
+        let mut ids = match api::playlist_track_ids(&playlist_id).await {
+            Ok(ids) => ids,
             Err(e) => {
                 ctx.toast(format!("获取歌单失败：{e}"));
                 return;
             }
-        };
-        let mut ids: Vec<i64> = if !playlist.track_ids.is_empty() {
-            playlist.track_ids.iter().map(|t| t.id).collect()
-        } else {
-            playlist.tracks.iter().map(|t| t.id).collect()
         };
         ids.retain(|id| *id > 0);
         ids.dedup();

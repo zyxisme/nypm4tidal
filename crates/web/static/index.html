@@ -5,8 +5,8 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>YesPlayMusic</title>
-    <meta name="description" content="高颜值的第三方网易云播放器 · NeoYPM Rust 重写版" />
+    <title>nypm4tidal</title>
+    <meta name="description" content="高颜值的第三方 TIDAL 播放器 · nypm4tidal" />
     <meta name="theme-color" content="#fff" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icons/favicon-32x32.png" />
@@ -61,10 +61,10 @@
 </svg>
     <div id="app"></div>
     <noscript>
-      <strong>很抱歉，YesPlayMusic 需要启用 JavaScript 才能正常使用。</strong>
+      <strong>很抱歉，nypm4tidal 需要启用 JavaScript 才能正常使用。</strong>
     </noscript>
     <script type="module">
-      import init from '/neoypm.js?v=__BUILD_VERSION__';
+      import init from '/nypm4tidal.js?v=__BUILD_VERSION__';
       init().catch(function (e) {
         console.error(e);
         var el = document.getElementById('app');

@@ -4,18 +4,21 @@ use serde_json::Value;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
+/// Every localStorage key of the app starts with this prefix.
+const STORAGE_PREFIX: &str = "nypm4tidal.";
+
 pub fn storage_get(key: &str) -> Option<String> {
     web_sys::window()?
         .local_storage()
         .ok()??
-        .get_item(key)
+        .get_item(&format!("{STORAGE_PREFIX}{key}"))
         .ok()?
 }
 
 pub fn storage_set(key: &str, value: &str) {
     if let Some(window) = web_sys::window() {
         if let Ok(Some(storage)) = window.local_storage() {
-            let _ = storage.set_item(key, value);
+            let _ = storage.set_item(&format!("{STORAGE_PREFIX}{key}"), value);
         }
     }
 }
@@ -24,15 +27,7 @@ pub fn storage_set_json(key: &str, value: &Value) {
     storage_set(key, &value.to_string());
 }
 
-pub fn storage_remove(key: &str) {
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(storage)) = window.local_storage() {
-            let _ = storage.remove_item(key);
-        }
-    }
-}
-
-/// A parsed LRC line with its raw timestamp key for translation matching.
+/// A parsed LRC line with its raw timestamp key for alignment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LyricLine {
     pub time: f64,
@@ -117,14 +112,13 @@ pub fn parse_lrc_lines(input: &str) -> Vec<LyricLine> {
     lines
 }
 
-pub fn quality_br(quality: &str) -> &'static str {
+/// A stored quality setting, falling back to `high`.
+pub fn normalize_quality(quality: &str) -> &'static str {
     match quality {
-        "standard" | "128000" => "128000",
-        "higher" | "192000" => "192000",
-        "lossy" | "exhigh" | "320000" => "320000",
-        "lossless" | "flac" => "350000",
-        "hires" | "999000" => "999000",
-        _ => "320000",
+        "low" => "low",
+        "lossless" => "lossless",
+        "hires" => "hires",
+        _ => "high",
     }
 }
 
