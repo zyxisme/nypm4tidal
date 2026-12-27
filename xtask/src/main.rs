@@ -115,7 +115,13 @@ fn build_web() -> Result<PathBuf> {
     // module from another one (e.g. Table.set type errors on load).
     let wasm_bytes = std::fs::read(&wasm_out)?;
     let js_bytes = std::fs::read(&js_out)?;
-    let version = build_version(&[&wasm_bytes, &js_bytes]);
+    // A CSS/HTML-only update must install a new shell too. Hash the
+    // unstamped files in a stable order, before substituting the version.
+    let static_dir = web_dir.join("static");
+    let html = std::fs::read(static_dir.join("index.html"))?;
+    let css = std::fs::read(static_dir.join("styles.css"))?;
+    let worker = std::fs::read(static_dir.join("sw.js"))?;
+    let version = build_version(&[&wasm_bytes, &js_bytes, &html, &css, &worker]);
     let wasm_url = format!("nypm4tidal_bg.wasm?v={version}");
 
     let mut js_text = String::from_utf8(js_bytes)?;
@@ -128,7 +134,6 @@ fn build_web() -> Result<PathBuf> {
     chrome99_scan(&js_out)?;
 
     // Copy static assets and stamp the build version into HTML / service worker.
-    let static_dir = web_dir.join("static");
     copy_dir_recursive(&static_dir, &dist)?;
     for name in ["index.html", "sw.js"] {
         let path = dist.join(name);

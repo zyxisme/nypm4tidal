@@ -324,8 +324,17 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await wait("!!document.querySelector('.player [title^=\"已下载\"]')", 'local test audio saved in IndexedDB');
   await evaluate('(' + seedDownloads.toString() + ')()');
   await wait("navigator.serviceWorker.controller && caches.match('/').then(Boolean)", 'offline app shell ready');
+  await goto('/downloads?case=stream-first', 700);
+  await wait("!!document.querySelector('.downloads-page .group-play')", 'downloads loaded with local preference disabled');
+  await evaluate("document.querySelector('.downloads-toolbar .blue').click()");
+  await wait("+document.querySelector('.player .progress-bar input')?.value > 0", 'explicit download playback advances even when streaming is preferred');
+  expect(await evaluate("!playbackRequests"), 'explicit download playback never streams');
   await send('Network.enable');
+  // HTTP cache hits must not hide a missing script or WASM in the worker.
+  await send('Network.clearBrowserCache');
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+  await goto('/?case=offline', 850);
+  await wait("location.pathname === '/downloads' && !!document.querySelector('.downloads-page .group-play')", 'offline PWA start opens the downloaded library');
   await goto('/downloads?case=offline', 850);
   await wait("document.querySelectorAll('.downloads-page .cover-row .item').length === 3", 'downloads open as albums, keeping same-title releases separate');
   expect(await evaluate("!navigator.onLine && !settingsWrites && !localStorage.getItem('nypm4tidal.player')"), 'offline launch does not persist defaults');
@@ -696,7 +705,8 @@ function installFixtures() {
           if (params.has('player')) window.savedPlayer = JSON.parse(params.get('player'));
           return result({ saved: true });
         }
-        return result({ initialized: true, settings: {}, player: {} });
+        const settings = test === 'stream-first' ? { cacheEnabled: false } : {};
+        return result({ initialized: true, settings, player: {} });
       }
       case '/api/account':
         return result(test === 'offline' ? {} : { loggedIn: true, canPlay: true, user, logins: ['device'] });

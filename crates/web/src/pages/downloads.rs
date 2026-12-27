@@ -213,6 +213,7 @@ pub fn DownloadsPage() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
     let items = RwSignal::new(Vec::<Song>::new());
     let loaded = RwSignal::new(false);
+    let read_error = RwSignal::new(None::<String>);
     let params = use_query_map();
     let mode = Memo::new(move |_| match params.get().get("view").as_deref() {
         Some("songs") => ViewMode::Songs,
@@ -254,10 +255,18 @@ pub fn DownloadsPage() -> impl IntoView {
     Effect::new(move |_| {
         ctx.downloaded_ids.track();
         spawn_local(async move {
-            if let Ok(list) = cache::list_downloads().await {
-                let ids: HashSet<_> = list.iter().map(|m| m.id).collect();
-                selected.update(|set| set.retain(|id| ids.contains(id)));
-                items.set(list.into_iter().map(Arc::new).collect());
+            let result = cache::list_downloads().await;
+            if loaded.is_disposed() {
+                return;
+            }
+            match result {
+                Ok(list) => {
+                    let ids: HashSet<_> = list.iter().map(|m| m.id).collect();
+                    selected.update(|set| set.retain(|id| ids.contains(id)));
+                    items.set(list.into_iter().map(Arc::new).collect());
+                    read_error.set(None);
+                }
+                Err(e) => read_error.set(Some(format!("无法读取本机下载：{e}"))),
             }
             loaded.set(true);
         });
@@ -271,7 +280,11 @@ pub fn DownloadsPage() -> impl IntoView {
     // A deleted album or artist should not reopen when new songs arrive.
     let navigate = use_navigate();
     Effect::new(move |_| {
-        if loaded.get() && group_key.with(Option::is_some) && detail.with(Option::is_none) {
+        if loaded.get()
+            && read_error.with(Option::is_none)
+            && group_key.with(Option::is_some)
+            && detail.with(Option::is_none)
+        {
             navigate(
                 mode.get().path(),
                 leptos_router::NavigateOptions {
@@ -436,6 +449,10 @@ pub fn DownloadsPage() -> impl IntoView {
                 </span>
             </div>
 
+            {(!window().is_secure_context()).then(|| view! {
+                <p role="status">"当前地址不支持断网重开。请保持本页打开；离线启动需使用 HTTPS 或本机 localhost。不同地址的下载不互通。"</p>
+            })}
+            {move || read_error.get().map(|message| view! { <p role="alert">{message}</p> })}
             <TasksSection ctx />
 
             <Show when=move || selecting.get()>
@@ -516,12 +533,12 @@ pub fn DownloadsPage() -> impl IntoView {
                 <PageLoading />
             </Show>
 
-            <Show when=move || loaded.get() && visible.with(Vec::is_empty) && query.with(|q| q.trim().is_empty())>
+            <Show when=move || loaded.get() && read_error.with(Option::is_none) && visible.with(Vec::is_empty) && query.with(|q| q.trim().is_empty())>
                 <div class="empty-view">
                     "还没有下载的歌曲。在任意歌曲上右键选择“下载”，即可离线播放。"
                 </div>
             </Show>
-            <Show when=move || loaded.get() && visible.with(Vec::is_empty) && !query.with(|q| q.trim().is_empty())>
+            <Show when=move || loaded.get() && read_error.with(Option::is_none) && visible.with(Vec::is_empty) && !query.with(|q| q.trim().is_empty())>
                 <div class="empty-view">"没有找到匹配的下载"</div>
             </Show>
 

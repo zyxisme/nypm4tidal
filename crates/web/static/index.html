@@ -11,7 +11,7 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icons/favicon-32x32.png" />
     <link rel="apple-touch-icon" href="/icons/logo.png" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=__BUILD_VERSION__" />
   </head>
   <body>
     <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
@@ -80,6 +80,11 @@
     </script>
     <script type="module">
       import init from '/nypm4tidal.js?v=__BUILD_VERSION__';
+      // The browser can be offline even if a service worker or local HTTP
+      // server still returned the homepage. Route before mounting the SPA.
+      if (!navigator.onLine && (location.pathname === '/' || location.pathname === '/index.html')) {
+        history.replaceState(null, '', '/downloads');
+      }
       init().catch(function (e) {
         console.error(e);
         var el = document.getElementById('app');

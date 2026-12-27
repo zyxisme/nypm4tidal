@@ -291,6 +291,17 @@ impl AppCtx {
         move || (!self.text_only.get()).then(|| url.clone())
     }
 
+    /// The preference only controls normal streaming. An explicit download
+    /// queue, a disconnected browser or missing playback access needs local media.
+    pub fn prefer_downloads(&self) -> bool {
+        self.settings.with_untracked(|s| s.cache_enabled)
+            || self
+                .player
+                .with_untracked(|p| p.playlist_source.kind == "downloads")
+            || !window().navigator().on_line()
+            || (self.account_ready.get_untracked() && !self.can_play())
+    }
+
     /// True when the song's audio is stored locally in IndexedDB.
     pub fn is_downloaded(&self, id: i64) -> bool {
         self.downloaded_ids

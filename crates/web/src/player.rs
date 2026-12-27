@@ -379,7 +379,7 @@ fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64) {
         let id = track.id;
 
         // Prefer the local download cache; fall back to the network.
-        let cached_audio = if ctx.settings.get_untracked().cache_enabled {
+        let cached_audio = if ctx.prefer_downloads() {
             cache::get_audio(id).await.unwrap_or(None)
         } else {
             None

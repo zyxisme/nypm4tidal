@@ -222,7 +222,7 @@ pub fn LyricsPage() -> impl IntoView {
         if let Some(container) = document().get_element_by_id("lyrics-container") {
             container.set_scroll_top(0);
         }
-        let use_cache = settings.with_untracked(|s| s.cache_enabled);
+        let use_cache = ctx.prefer_downloads();
         spawn_local(async move {
             let result = crate::downloads::playback_lyrics(id, choice, use_cache).await;
             if generation.get_untracked() != token {

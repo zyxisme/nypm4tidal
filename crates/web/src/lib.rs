@@ -185,7 +185,10 @@ fn _js_value_marker(_: JsValue) {}
 /// evicted when the browser runs low on space. Silently ignores refusal;
 /// the data stays usable either way.
 fn request_persistent_storage() {
-    let Some(storage) = web_sys::window().map(|w| w.navigator().storage()) else {
+    let Some(storage) = web_sys::window()
+        .filter(|w| w.is_secure_context())
+        .map(|w| w.navigator().storage())
+    else {
         return;
     };
     wasm_bindgen_futures::spawn_local(async move {
