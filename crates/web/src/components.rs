@@ -1599,12 +1599,14 @@ pub fn PlayerBar() -> impl IntoView {
                                         class="button-icon lyrics-button"
                                         class:active=show_lyrics
                                         title="歌词"
+                                        aria-label="歌词"
+                                        aria-expanded=show_lyrics.to_string()
                                         on:click=move |_| {
                                             let v = !ctx_lyrics.show_lyrics.get_untracked();
                                             ctx_lyrics.show_lyrics.set(v);
                                         }
                                     >
-                                        <Icon name="arrow-up" />
+                                        <span>"词"</span>
                                     </button>
                                 </div>
                             </div>

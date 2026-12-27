@@ -1763,6 +1763,7 @@ version = "0.2.3"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "clap",
  "futures",
  "http-body-util",

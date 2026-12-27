@@ -34,7 +34,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     expect(await evaluate('settingsWrites === 0'), 'opening the app does not write defaults');
     await evaluate(`localStorage.setItem('nypm4tidal.settings', JSON.stringify({
       themeColor:'ocean', lang:'tr', lyricsBackground:'blur', musicQuality:'hires', volume:1,
-      downloadQuality:'obsolete', retiredOption:true
+      downloadQuality:'obsolete', retiredOption:true, showLyricsTranslation:false
     }));
     localStorage.setItem('nypm4tidal.player', JSON.stringify({
       current:{id:7,title:'Test 7',duration:10}, list:[7,7,9], index:1, repeat_mode:'One',
@@ -47,6 +47,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     const clean = "!localStorage.getItem('nypm4tidal.settings') && !localStorage.getItem('nypm4tidal.player')";
     await wait(clean + " && localStorage.getItem('other.app') === 'untouched'", 'one-time migration removes only legacy keys');
     expect(await evaluate(read + ".then(({settings:s})=>s.lang==='tr' && s.downloadQuality==='high' && !('retiredOption' in s))"), 'invalid legacy fields do not discard other preferences');
+    expect(await evaluate("document.querySelector('#show-lyrics-translation')?.checked === false && document.querySelector('#show-lyrics-romaji')?.checked === true"), 'legacy translation choice and default romaji switch');
     const volume = "document.querySelector('.player .volume-slider')";
     await wait(volume + "?.value === '0.35' && document.querySelector('.player .play use')?.getAttribute('href') === '#icon-play'", 'restored queue is paused with its real volume');
     const select = (option, value) => evaluate(`(() => {
@@ -56,9 +57,10 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     })()`);
     await select('dark', 'dark');
     await select('dynamic', 'dynamic');
+    await select('netease', 'netease');
     await select('36', '36');
     await evaluate(`(() => {
-      const download = document.querySelectorAll('.settings-page select')[6];
+      const download = [...document.querySelectorAll('.settings-page select')].filter(el => el.querySelector('option[value=lossless]'))[1];
       download.value = 'lossless';
       download.dispatchEvent(new Event('change',{bubbles:true}));
       document.querySelectorAll('.settings-page input[type=checkbox]').forEach(el=>el.click());
@@ -79,8 +81,16 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
       document.querySelector('.settings-page option[value=ocean]')?.selected &&
       document.querySelector('.settings-page option[value=tr]')?.selected &&
       ${volume}?.value === '0'`, 'empty browser restores appearance, language, lyrics and mute');
-    expect(await evaluate(`[...document.querySelectorAll('.settings-page select')].map(e=>e.value).join() === 'tr,dark,ocean,hires,dynamic,36,lossless' &&
-      [...document.querySelectorAll('.settings-page input[type=checkbox]')].map(e=>Number(e.checked)).join() === '1,1,1,1,0'`), 'all settings controls match their saved values');
+    expect(await evaluate(`document.querySelector('.settings-page .lyric-source')?.value === 'netease' &&
+      [...document.querySelectorAll('.settings-page select:not(.lyric-source)')].map(e=>e.value).join() === 'tr,dark,ocean,hires,dynamic,36,lossless' &&
+      document.querySelector('#show-lyrics')?.checked === false &&
+      document.querySelector('#show-lyrics-translation')?.checked && !document.querySelector('#show-lyrics-romaji')?.checked &&
+      [...document.querySelectorAll('.settings-page input[type=checkbox]:not(#show-lyrics):not(#show-lyrics-translation):not(#show-lyrics-romaji)')].map(e=>Number(e.checked)).join() === '1,1,1,1,0'`), 'all settings controls match their saved values');
+    await evaluate("document.querySelector('.player .lyrics-button').click()");
+    await wait("!!document.querySelector('.lyrics-page.cover-only') && !window.lyricRequests", 'hidden lyrics skip lookup even with a restored paused track');
+    await evaluate("document.querySelector('.lyrics-page .toggle-lyrics').click()");
+    await wait("document.querySelector('#lyric-line-0')?.textContent.includes('时钟') && !document.querySelector('#lyric-line-0 .romaji') && !playbackRequests", 'show lyrics on paused track using restored source and switches');
+    await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
     await evaluate("document.querySelector('.player [title=静音]').click()");
     await wait(volume + "?.value === '0.47'", 'unmute recovers the saved volume');
     await evaluate("document.querySelector('.player .play').click()");
@@ -178,6 +188,44 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate(row + ".dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))");
   await wait("savedPlayer?.index === 1", 'double click selects the second occurrence');
   await wait("document.querySelector('.player .play use')?.getAttribute('href')?.includes('pause')", 'browser plays local silent audio');
+  await evaluate("document.querySelector('.player .lyrics-button').click()");
+  const first = "document.querySelector('.lyrics-page:not(.lyrics-hidden) #lyric-line-0')";
+  await wait(first + "?.textContent.includes('時計')", 'open lyrics from player');
+  await wait(first + "?.textContent.includes('时钟') && " + first + ".textContent.includes('tokei')", 'translation and reading match their timestamps, including reordered lines');
+  expect(await evaluate("document.querySelector('.lyrics-page .lyric-source').selectedOptions[0].textContent.includes('网易云')"), 'automatic mode names the actual provider');
+  await send('Emulation.setDeviceMetricsOverride', { width: 768, height: 720, deviceScaleFactor: 1, mobile: false });
+  await sleep(450);
+  expect(await evaluate("[...document.querySelectorAll('.lyric-toolbar > *')].length === 4 && [...document.querySelectorAll('.lyric-toolbar > *')].every(el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + 10, r.y + 10)); })"), 'lyrics controls remain clickable when album art is hidden');
+  await evaluate("document.querySelector('.lyrics-page .toggle-lyrics')?.click()");
+  await wait("document.querySelector('.lyrics-page .right-side').offsetWidth === 0 && document.querySelector('.lyrics-page .left-side').offsetWidth > 0", 'hide lyrics to show cover and controls', 1500);
+  await evaluate("document.querySelector('.lyrics-page .toggle-lyrics').click()");
+  await wait("document.querySelector('.lyrics-page .right-side').offsetWidth > 0 && lyricRequests === 1", 'restore lyrics without losing data or fetching twice');
+  await send('Emulation.clearDeviceMetricsOverride');
+  const toggle = name => evaluate("document.querySelector('.lyrics-page ." + name + "').click()");
+  await toggle('toggle-translation');
+  await wait("!" + first + ".textContent.includes('时钟') && " + first + ".textContent.includes('tokei')", 'hide translation independently');
+  await toggle('toggle-romaji');
+  await wait(first + ".textContent === '時計です'", 'original lyrics only');
+  await toggle('toggle-translation');
+  await toggle('toggle-romaji');
+  const source = value => evaluate(`(() => {
+    const el = document.querySelector('.lyrics-page .lyric-source');
+    el.value = '${value}';
+    el.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await source('qq');
+  await wait("!!window.releaseLyrics", 'slow source request started');
+  await source('tidal');
+  await wait(first + "?.textContent === 'Original only'", 'switch to TIDAL without stale translation or reading');
+  await evaluate("releaseLyrics()");
+  await sleep(200);
+  expect(await evaluate(first + "?.textContent === 'Original only'"), 'late provider response cannot overwrite current selection');
+  await source('lrclib');
+  await wait("!!document.querySelector('.lyrics-page .lyrics-empty') && !" + first, 'a missing manual match never substitutes another provider');
+  await source('netease');
+  await wait(first + "?.textContent.includes('tokei') && playbackRequests === 1", 'changing lyrics provider leaves audio playing');
+  await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
+  await wait("!!document.querySelector('.lyrics-page.lyrics-hidden')", 'close lyrics');
   await evaluate("document.querySelector('.player [title=\"随机播放\"]').click()");
   await wait("savedPlayer.shuffled_list.slice().sort().join(',') === '7,7,9'", 'shuffle preserves repeats');
   await context();
@@ -193,6 +241,15 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await checkDownloads({ send, evaluate, wait, expect });
   await wait("document.querySelector('.player .play use')?.getAttribute('href')?.includes('pause')", 'offline playback starts from IndexedDB');
   expect(await evaluate('!playbackRequests'), 'offline playback uses no playback API');
+  await evaluate("document.querySelector('.player .lyrics-button').click()");
+  await wait(first + "?.textContent.includes('駅') && " + first + ".textContent.includes('车站') && " + first + ".textContent.includes('eki')", 'untimed lyrics with translation and reading work offline');
+  expect(await evaluate("!document.querySelector('.lyrics-page .highlight')"), 'plain text has no invented playback time');
+  await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
+  await evaluate("document.querySelector('.player [title=下一首]').click()");
+  await wait("savedPlayer.current?.id === 10", 'offline queue advances before reopening saved lyrics');
+  await evaluate("document.querySelector('.player [title=下一首]').click()");
+  await evaluate("document.querySelector('.player .lyrics-button').click()");
+  await wait("savedPlayer.current?.id === 7 && document.querySelector('#lyric-line-0')?.textContent.includes('时钟')", 'saved downloads retain extra lyrics after going offline');
 };
 
 // Reuse the silent file saved by the download test, in this temporary profile only.
@@ -211,7 +268,10 @@ async function seedDownloads() {
   });
   const main = { id: 1, name: 'North' }, guest = { id: 2, name: 'South' };
   await new Promise((resolve, reject) => {
-    const tx = db.transaction(['meta', 'audio', 'covers', 'images'], 'readwrite');
+    const tx = db.transaction(['meta', 'audio', 'covers', 'images', 'lyrics'], 'readwrite');
+    tx.objectStore('lyrics').put(JSON.stringify({
+      lrc: { lyric: '駅です\n店です' }, tlyric: { lyric: '是车站\n是商店' }, romalrc: { lyric: 'eki desu\nmise desu' }
+    }), '8');
     tx.oncomplete = resolve;
     tx.onabort = () => reject(tx.error);
     const audio = tx.objectStore('audio');
@@ -409,6 +469,7 @@ function installFixtures() {
   }
   const native = window.fetch.bind(window);
   window.savedPlayer = {};
+  window.lyricRequests = 0;
   window.settingsWrites = 0;
   const result = (data, status = 200) => new Response(JSON.stringify(data), { status });
   const user = { id: 8, nickname: 'Test' };
@@ -504,7 +565,21 @@ function installFixtures() {
         }
         return result([track(7)]);
       case '/api/track': return result(track(7));
-      case '/api/lyric': return result({ lrc: { lyric: '[00:00.00]Test' } });
+      case '/api/lyric':
+        window.lyricRequests++;
+        if (test === 'offline') return result({}, 503);
+        if (url.searchParams.get('source') === 'qq') {
+          await new Promise(resolve => { window.releaseLyrics = resolve; });
+          return result({ source:'qq', lrc:{ lyric:'Late response' } });
+        }
+        if (url.searchParams.get('source') === 'tidal') return result({ source: 'tidal', lrc: { lyric: 'Original only' } });
+        if (url.searchParams.get('source') === 'lrclib') return result({});
+        return result({
+          source: 'netease',
+          lrc: { lyric: '[00:00.00]時計です\n[00:08.50]机です' },
+          tlyric: { lyric: '[00:08.500]是桌子\n[00:00]是时钟' },
+          romalrc: { lyric: '[00:00.000]tokei desu' }
+        });
       case '/api/playback': {
         window.playbackRequests++;
         if (test === 'offline') throw new Error('offline');

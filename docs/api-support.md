@@ -24,6 +24,7 @@
 服务端在数据目录的 `settings.json` 中保存一份实例级记录。读写沿用上述请求标记和响应规则，不需要 TIDAL 登录。具体字段见 [共享模型](../crates/shared/src/preferences.rs)。
 
 - `settings` 只提交改动的字段，如 `{"appearance":"dark","musicQuality":"lossless"}`。不同浏览器的独立修改会合并。
+- 歌词偏好包括 `lyricSource`（默认 `auto`）、`showLyrics`、`showLyricsTranslation`、`showLyricsRomaji`（默认均为 `true`）。隐藏歌词保留两项辅助显示偏好。
 - `player` 替换播放队列快照，包括当前歌曲、队列位置、插队歌曲和播放模式。加载中、正在播放等临时状态不会持久化。
 - `progress` 传 `{"id":7,"time":12.5,"duration":180}`，单位为秒。仅更新当前曲目 ID 匹配的进度。前端在播放进度变化约 10 秒、暂停和离开页面时保存进度。
 - 普通写入成功返回 `{"saved":true}`。旧版数据迁移另传 `initialize=true`，仅在尚无记录时写入，返回与读取接口相同的完整状态。
@@ -62,7 +63,9 @@
 
 ## 播放相关
 
-- `/lyric?id=…`：歌词，可能没有同步时间或内容。
+- `/lyric?id=…&source=auto` 使用 TIDAL 曲目 ID。可选 `auto`、`tidal`、`netease`、`qq`、`lrclib`。省略 `source` 时兼容旧客户端，仅查 TIDAL。未知来源返回 HTTP 400。
+  - 自动模式查询 TIDAL、网易云音乐和 QQ 音乐，缺少同步原文及辅助行时再查 LRCLIB。第三方匹配要求歌名和首位歌手名一致（忽略标点、大小写和空格），已知时长时允许 4 秒误差。优先选择能对齐最多种辅助行的完整版本，其次选择有时间戳的版本。手动选择时不会混入其他来源。
+  - 返回实际来源 `source`、原文 `lrc`、翻译 `tlyric` 和罗马音 `romalrc`。后三项可为 `null`，有内容时使用 `{"lyric":"…"}`。前端按时间戳对齐，允许 100 毫秒差异。无时间戳的文本仅在行数相同时按行匹配。
 - `/playback?id=…&quality=high`：`low`、`high`、`lossless`、`hires`。返回 `kind=file` 或 `kind=dash`，以响应中的实际音质和容器信息为准。
 - `/video/url?id=…`：视频播放入口。`/video/hls` 与 `/media` 用于浏览器同源读取服务返回的媒体地址，不是通用代理。
 

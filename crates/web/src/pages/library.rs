@@ -8,7 +8,7 @@ use leptos_router::hooks::use_navigate;
 use shared::{Album, Artist, Playlist, Track, Video};
 
 fn pick_lyric_lines(lrc: &str) -> Vec<String> {
-    let lines: Vec<String> = crate::util::parse_lrc_lines(lrc)
+    let lines: Vec<String> = shared::lyrics::parse(lrc)
         .into_iter()
         .map(|l| l.content)
         .filter(|c| {
@@ -146,7 +146,9 @@ pub fn LibraryPage() -> impl IntoView {
                     if !ids.is_empty() {
                         let pick =
                             ids[(js_sys::Math::random() * ids.len() as f64) as usize % ids.len()];
-                        if let Ok(payload) = api::fetch_lyric_full(pick).await
+                        // A random library preview should not send listening history to other providers.
+                        if let Ok(payload) =
+                            api::fetch_lyric_full(pick, shared::LyricSource::Tidal).await
                             && active()
                             && let Some(lrc) = payload.lrc
                         {

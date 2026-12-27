@@ -565,8 +565,13 @@ fn page_name_zh(path: &str, fallback: &str) -> String {
 }
 
 pub async fn lyric(State(state): State<AppState>, Query(params): Query<Params>) -> Response {
+    // Keep unqualified requests from older clients TIDAL-only.
+    let key = params.get("source").map(String::as_str).unwrap_or("tidal");
+    let Some(source) = shared::LyricSource::parse(key) else {
+        return fail(ApiError::bad_request("未知歌词源"));
+    };
     match id_of(&params, "id") {
-        Ok(id) => ok(&state.client.lyric(id).await),
+        Ok(id) => respond(crate::lyrics::lookup(&state, id, source).await),
         Err(err) => fail(err),
     }
 }

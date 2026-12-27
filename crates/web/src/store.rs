@@ -155,11 +155,6 @@ pub struct LikedState {
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct LyricState {
-    pub lrc: String,
-}
-
-#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Modals {
     pub add_track_playlist_show: bool,
     pub add_track_id: i64,
@@ -229,7 +224,6 @@ pub struct AppCtx {
     pub player: RwSignal<PlayerUi>,
     pub settings: RwSignal<Settings>,
     pub toasts: RwSignal<Vec<ToastItem>>,
-    pub lyrics: RwSignal<LyricState>,
     pub liked: RwSignal<LikedState>,
     pub liked_ready: RwSignal<bool>,
     pub daily_tracks: RwSignal<Vec<Track>>,
@@ -261,7 +255,6 @@ impl AppCtx {
             player: RwSignal::new(state.player),
             settings: RwSignal::new(state.settings),
             toasts: RwSignal::new(Vec::new()),
-            lyrics: RwSignal::new(LyricState::default()),
             liked: RwSignal::new(LikedState::default()),
             liked_ready: RwSignal::new(false),
             daily_tracks: RwSignal::new(Vec::new()),

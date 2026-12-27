@@ -1,4 +1,4 @@
-//! Audio playback controller, queue management and lyrics fetching.
+//! Audio playback controller and queue management.
 //! Mirrors YesPlayMusic's Player semantics (repeat off/on/one, shuffle,
 //! reversed mode, play-next queue, personal FM, playlist sources).
 
@@ -351,7 +351,6 @@ fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64) {
         p.time = offset;
         p.duration = track.duration_ms() as f64 / 1000.0;
     });
-    ctx.lyrics.set(crate::store::LyricState::default());
     update_media_session(ctx, &track, false);
     if autoplay {
         util::set_document_title(&format!(
@@ -393,26 +392,6 @@ fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64) {
             ctx.toast("请先使用兼容播放或 Hi-Res 登录 TIDAL");
             return;
         }
-        let has_cached_lyric = cached_audio.is_some();
-
-        // Fetch lyric in parallel (best effort); downloaded songs read the
-        // lyric that was stored alongside the audio.
-        let lctx = ctx.clone();
-        spawn_local(async move {
-            let state = if has_cached_lyric {
-                crate::downloads::lyric_from_download(id).await
-            } else {
-                api::fetch_lyric_full(id)
-                    .await
-                    .map(crate::downloads::lyric_state)
-            };
-            if let Ok(state) = state {
-                if is_current_generation(generation) {
-                    lctx.lyrics.set(state);
-                }
-            }
-        });
-
         if let Some(bytes) = cached_audio {
             // Offline playback from the IndexedDB download cache.
             if !is_current_generation(generation) {

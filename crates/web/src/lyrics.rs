@@ -9,14 +9,34 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
-use shared::{Track, format_track_time};
+use shared::{LyricPayload, LyricSource, Track, format_track_time};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-#[derive(Clone, PartialEq, Debug)]
-struct DisplayLine {
-    time: f64,
-    primary: String,
+#[component]
+pub fn LyricSourceSelect(
+    #[prop(optional)] actual: Option<Memo<Option<LyricSource>>>,
+) -> impl IntoView {
+    let settings = use_context::<AppCtx>().expect("AppCtx").settings;
+    view! {
+        <select class="lyric-source" aria-label="歌词源" title="歌词源"
+            prop:value=move || settings.with(|s| s.lyric_source.key())
+            on:change=move |ev| {
+                if let Some(source) = LyricSource::parse(&event_target_value(&ev)) {
+                    settings.update(|s| s.lyric_source = source);
+                }
+            }
+        >
+            <option value="auto">{move || match actual.and_then(|s| s.get()) {
+                Some(source) if settings.with(|s| s.lyric_source == LyricSource::Auto) =>
+                    format!("自动 · {}", source.label()),
+                _ => "自动".into(),
+            }}</option>
+            {LyricSource::ALL.into_iter().skip(1).map(|source| view! {
+                <option value=source.key()>{source.label()}</option>
+            }).collect_view()}
+        </select>
+    }
 }
 
 fn clock_now() -> String {
@@ -137,38 +157,72 @@ pub fn LyricsPage() -> impl IntoView {
         }
     });
 
-    let lines = Memo::new(move |_| {
-        let state = ctx.lyrics.get();
-        util::parse_lrc_lines(&state.lrc)
-            .into_iter()
-            .filter(|l| !l.content.is_empty())
-            .map(|l| DisplayLine {
-                time: l.time,
-                primary: l.content,
-            })
-            .collect::<Vec<_>>()
+    // Only an open lyrics page needs to search providers. Resuming a paused
+    // queue or changing source must not restart the audio.
+    let settings = ctx.settings;
+    let visible = Memo::new(move |_| settings.with(|s| s.show_lyrics));
+    let source = Memo::new(move |_| settings.with(|s| s.lyric_source));
+    let track_id = Memo::new(move |_| current_track.with(|t| t.as_ref().map(|t| t.id)));
+    let translation = Memo::new(move |_| settings.with(|s| s.show_lyrics_translation));
+    let romaji = Memo::new(move |_| settings.with(|s| s.show_lyrics_romaji));
+    let payload = RwSignal::new(LyricPayload::default());
+    let actual = Memo::new(move |_| payload.with(|p| p.lrc.as_ref().and(p.source)));
+    let lines = Memo::new(move |_| payload.with(LyricPayload::lines));
+    let has_translation =
+        Memo::new(move |_| lines.with(|list| list.iter().any(|l| l.translation.is_some())));
+    let has_romaji = Memo::new(move |_| lines.with(|list| list.iter().any(|l| l.romaji.is_some())));
+    let loading = RwSignal::new(false);
+    let error = RwSignal::new(false);
+    let retry = RwSignal::new(0u64);
+    let generation = RwSignal::new(0u64);
+    Effect::new(move |last: Option<Option<(i64, LyricSource, u64)>>| {
+        let Some(id) = track_id.get() else {
+            generation.update(|n| *n += 1);
+            loading.set(false);
+            error.set(false);
+            payload.set(LyricPayload::default());
+            return None;
+        };
+        let choice = source.get();
+        let key = (id, choice, retry.get());
+        if !ctx.show_lyrics.get() || !visible.get() || last == Some(Some(key)) {
+            return last.flatten();
+        }
+        let token = generation.get_untracked() + 1;
+        generation.set(token);
+        loading.set(true);
+        error.set(false);
+        payload.set(LyricPayload::default());
+        if let Some(container) = document().get_element_by_id("lyrics-container") {
+            container.set_scroll_top(0);
+        }
+        let use_cache = settings.with_untracked(|s| s.cache_enabled);
+        spawn_local(async move {
+            let result = crate::downloads::playback_lyrics(id, choice, use_cache).await;
+            if generation.get_untracked() != token {
+                return;
+            }
+            loading.set(false);
+            match result {
+                Ok(data) => payload.set(data),
+                Err(_) => error.set(true),
+            }
+        });
+        Some(key)
     });
 
     let active_index = Memo::new(move |_| {
-        let time = ctx.player.get().time;
-        let list = lines.get();
-        let mut idx: i32 = -1;
-        for (i, line) in list.iter().enumerate() {
-            if time + 0.08 >= line.time {
-                idx = i as i32;
-            } else {
-                break;
-            }
-        }
-        idx
+        let ms = ctx.player.with(|p| ((p.time + 0.08) * 1000.0) as u32);
+        lines.with(|list| list.partition_point(|l| l.time_ms.is_some_and(|t| t <= ms)) as i32 - 1)
     });
 
     // Auto-scroll highlighted lyric line into view.
     Effect::new(move |_| {
-        if !ctx.show_lyrics.get() {
+        if !ctx.show_lyrics.get() || !visible.get() {
             return;
         }
         let idx = active_index.get();
+        let _ = (translation.get(), romaji.get());
         if idx >= 0 {
             let script = format!(
                 "(function(){{var el=document.getElementById('lyric-line-{idx}');if(el)el.scrollIntoView({{behavior:'smooth',block:'center'}});}})()"
@@ -188,7 +242,7 @@ pub fn LyricsPage() -> impl IntoView {
         <div
             class="lyrics-page"
             class:lyrics-hidden=move || !ctx.show_lyrics.get()
-            class:no-lyric=move || lines.get().is_empty()
+            class:cover-only=move || !visible.get()
             data-theme=move || {
                 if ctx.settings.get().lyrics_background == "on" {
                     "dark"
@@ -464,20 +518,49 @@ pub fn LyricsPage() -> impl IntoView {
                 }}
             </div>
 
+            <div class="lyric-toolbar">
+                <button class="toggle-lyrics" aria-label="显示歌词"
+                    title=move || if visible.get() { "隐藏歌词" } else { "显示歌词" }
+                    aria-pressed=move || visible.get().to_string()
+                    on:click=move |_| settings.update(|s| s.show_lyrics = !s.show_lyrics)
+                >"词"</button>
+                <LyricSourceSelect actual=actual />
+                <button class="toggle-translation" aria-label="显示歌词翻译"
+                    title=move || if has_translation.get() { "显示歌词翻译" } else { "此版本无翻译，可切换歌词源" }
+                    disabled=move || !has_translation.get()
+                    aria-pressed=move || (has_translation.get() && translation.get()).to_string()
+                    on:click=move |_| settings.update(|s| s.show_lyrics_translation = !s.show_lyrics_translation)
+                >"译"</button>
+                <button class="toggle-romaji" aria-label="显示日语注音"
+                    title=move || if has_romaji.get() { "显示日语注音（罗马音）" } else { "此版本无注音，可切换歌词源" }
+                    disabled=move || !has_romaji.get()
+                    aria-pressed=move || (has_romaji.get() && romaji.get()).to_string()
+                    on:click=move |_| settings.update(|s| s.show_lyrics_romaji = !s.show_lyrics_romaji)
+                >"音"</button>
+            </div>
             <div class="right-side">
-                <div class="lyrics-container" style=move || format!("font-size:{}px;", ctx.settings.get().lyric_font_size)>
+                <Show when=move || loading.get()>
+                    <div class="lyrics-loading" role="status">"正在查找歌词…"</div>
+                </Show>
+                <Show when=move || !loading.get() && lines.with(Vec::is_empty)>
+                    <div class="lyrics-empty" role="status">
+                        {move || if error.get() { "歌词加载失败" } else { "暂无匹配歌词，可切换歌词源" }}
+                        <button on:click=move |_| retry.update(|n| *n += 1)>"重试"</button>
+                    </div>
+                </Show>
+                <div id="lyrics-container" class="lyrics-container" style=move || format!("font-size:{}px;", ctx.settings.get().lyric_font_size)>
                     <div id="line-1" class="line"></div>
                     {move || {
                         let list = lines.get();
-                        let active = active_index.get();
-                        let pure_music = list.iter().any(|l| l.primary.contains("纯音乐，请欣赏"));
+                        let show_translation = translation.get();
+                        let show_romaji = romaji.get();
+                        let pure_music = list.iter().any(|l| l.content.contains("纯音乐，请欣赏"));
                         let ctx_line = ctx.clone();
                         list.into_iter()
                             .enumerate()
                             .map(|(index, line)| {
-                                let is_highlight = index == active as usize;
-                                let time = line.time;
-                                let primary = line.primary.clone();
+                                let time = line.time_ms.map(|ms| f64::from(ms) / 1000.0);
+                                let primary = line.content;
                                 let ctx_click = ctx_line.clone();
                                 let ctx_dbl = ctx_line.clone();
                                 let ctx_menu = ctx_line.clone();
@@ -486,15 +569,15 @@ pub fn LyricsPage() -> impl IntoView {
                                     <div
                                         id=format!("lyric-line-{index}")
                                         class="line"
-                                        class:highlight=is_highlight
-                                        on:click=move |ev: web_sys::MouseEvent| {
-                                            if window_selection_empty() && !pure_music {
+                                        class:highlight=move || active_index.get() == index as i32
+                                        class:untimed=time.is_none()
+                                        on:click=move |_| {
+                                            if let Some(time) = time && window_selection_empty() && !pure_music {
                                                 player::seek(&ctx_click, time);
                                             }
-                                            let _ = &ev;
                                         }
                                         on:dblclick=move |_| {
-                                            if !pure_music {
+                                            if let Some(time) = time && !pure_music {
                                                 player::seek(&ctx_dbl, time);
                                             }
                                             if !ctx_dbl.player.get_untracked().playing {
@@ -514,6 +597,12 @@ pub fn LyricsPage() -> impl IntoView {
                                     >
                                         <div class="content">
                                             <span>{primary}</span>
+                                            {line.romaji.filter(|_| show_romaji).map(|reading| view! {
+                                                <span class="romaji" lang="ja-Latn">{reading}</span>
+                                            })}
+                                            {line.translation.filter(|_| show_translation).map(|text| view! {
+                                                <span class="translation">{text}</span>
+                                            })}
                                         </div>
                                     </div>
                                 }
@@ -525,7 +614,7 @@ pub fn LyricsPage() -> impl IntoView {
             </div>
 
             <div class="close-button" on:click=move |_| ctx.show_lyrics.set(false)>
-                <button>
+                <button aria-label="关闭歌词" title="关闭歌词">
                     <Icon name="arrow-down" />
                 </button>
             </div>

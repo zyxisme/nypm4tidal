@@ -521,8 +521,17 @@ pub async fn fetch_songs_detail(ids: &[i64]) -> Result<Vec<Track>, String> {
     Ok(result)
 }
 
-pub async fn fetch_lyric_full(id: i64) -> Result<LyricPayload, String> {
-    parse(api("/lyric", &[("id", id.to_string())]).await?)
+pub async fn fetch_lyric_full(
+    id: i64,
+    source: shared::LyricSource,
+) -> Result<LyricPayload, String> {
+    parse(
+        api(
+            "/lyric",
+            &[("id", id.to_string()), ("source", source.key().into())],
+        )
+        .await?,
+    )
 }
 
 pub async fn fetch_mv_detail(id: i64) -> Result<Video, String> {

@@ -420,7 +420,11 @@ async fn perform_download(
     // 2. Side resources. None of these is fatal: a song whose cover could
     //    not be fetched is still a complete download.
     let track: shared::Track = track_hint.unwrap_or_else(|| fallback_track(song_id, name, artists));
-    let lyric_payload = api::fetch_lyric_full(song_id).await.ok();
+    let source = ctx.settings.with_untracked(|s| s.lyric_source);
+    let lyric_payload = api::fetch_lyric_full(song_id, source)
+        .await
+        .ok()
+        .filter(|p| p.lrc.is_some());
     let album_id = track.album_id();
     let album_info = fetch_album_info(album_id).await;
 
@@ -838,23 +842,41 @@ pub fn clear_downloads(ctx: &AppCtx) {
     });
 }
 
-/// Convert a lyric payload into the player's reactive lyric state.
-pub fn lyric_state(payload: shared::LyricPayload) -> crate::store::LyricState {
-    crate::store::LyricState {
-        lrc: payload.lrc.map(|l| l.lyric).unwrap_or_default(),
-    }
-}
-
-/// Lyrics for a downloaded song, read from IndexedDB. Falls back to the
-/// network only when the download has no lyric stored (e.g. the song is
-/// instrumental or the lyric request failed at download time).
-pub async fn lyric_from_download(song_id: i64) -> Result<crate::store::LyricState, String> {
-    if let Some(json) = cache::get_lyric(song_id).await.unwrap_or(None)
-        && let Ok(payload) = serde_json::from_value::<shared::LyricPayload>(json)
+/// A saved copy remains usable offline, including downloads made before source
+/// selection. A manual choice must never silently substitute another provider.
+pub async fn playback_lyrics(
+    id: i64,
+    source: shared::LyricSource,
+    use_cache: bool,
+) -> Result<shared::LyricPayload, String> {
+    use shared::LyricSource::{Auto, Tidal};
+    let mut fallback = None;
+    if use_cache
+        && let Some(json) = cache::get_lyric(id).await.unwrap_or(None)
+        && let Ok(saved) = serde_json::from_value::<shared::LyricPayload>(json)
+        && saved.lrc.is_some()
+        && (source == Auto || source == saved.source.unwrap_or(Tidal))
     {
-        return Ok(lyric_state(payload));
+        if source != Auto
+            || (saved.tlyric.is_some() && saved.romalrc.is_some())
+            || !web_sys::window().is_some_and(|w| w.navigator().on_line())
+        {
+            return Ok(saved);
+        }
+        fallback = Some(saved);
     }
-    api::fetch_lyric_full(song_id).await.map(lyric_state)
+    match api::fetch_lyric_full(id, source).await {
+        Ok(payload) if payload.lrc.is_some() => {
+            // Don't downgrade a cached bilingual version to a plain fallback.
+            let extras = |p: &shared::LyricPayload| {
+                u8::from(p.tlyric.is_some()) + u8::from(p.romalrc.is_some())
+            };
+            Ok(fallback
+                .filter(|saved| extras(saved) >= extras(&payload))
+                .unwrap_or(payload))
+        }
+        other => fallback.map(Ok).unwrap_or(other),
+    }
 }
 
 // ---------- local cover art ----------

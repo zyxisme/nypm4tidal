@@ -33,6 +33,22 @@ fn app(dir: &Path) -> Router {
     })
 }
 
+#[tokio::test]
+async fn lyric_source_is_an_allowlist() {
+    let dir = std::env::temp_dir().join(format!("nypm-lyrics-{}", std::process::id()));
+    let router = app(&dir);
+    let req = Request::builder()
+        .uri("/api/lyric?id=7&source=custom")
+        .body(Body::empty())
+        .unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
+    assert!(body["message"].as_str().unwrap().contains("歌词源"));
+    fs::remove_dir(dir).unwrap();
+}
+
 async fn request(app: &Router, fields: &[(&str, Value)], expected: StatusCode) -> Value {
     let mut req = Request::builder().uri("/api/settings");
     let mut body = url::form_urlencoded::Serializer::new(String::new());
@@ -66,6 +82,9 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
     assert_eq!(initial["initialized"], false);
     assert_eq!(initial["settings"]["appearance"], "auto");
     assert_eq!(initial["settings"]["cacheEnabled"], true);
+    assert_eq!(initial["settings"]["showLyricsTranslation"], true);
+    assert_eq!(initial["settings"]["showLyricsRomaji"], true);
+    assert_eq!(initial["settings"]["lyricSource"], "auto");
     let legacy = [
         ("initialize", json!(true)),
         (
@@ -83,11 +102,11 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
     request(&first, &legacy, S::OK).await;
     let a = [(
         "settings",
-        json!({"musicQuality":"hires", "enabledPlaylistCategories":["pages/home"]}),
+        json!({"musicQuality":"hires", "enabledPlaylistCategories":["pages/home"], "lyricSource":"netease"}),
     )];
     let b = [(
         "settings",
-        json!({"appearance":"light","downloadQuality":"lossless"}),
+        json!({"appearance":"light","downloadQuality":"lossless","showLyricsTranslation":false}),
     )];
     tokio::join!(request(&first, &a, S::OK), request(&first, &b, S::OK));
     request(&first, &legacy, S::OK).await;
@@ -111,6 +130,9 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
     assert_eq!(settings["appearance"], "light");
     assert_eq!(settings["volume"], 0.35);
     assert_eq!(settings["lyricsBackground"], "dynamic");
+    assert_eq!(settings["showLyricsTranslation"], false);
+    assert_eq!(settings["showLyricsRomaji"], true);
+    assert_eq!(settings["lyricSource"], "netease");
     assert_eq!(settings["musicQuality"], "hires");
     assert_eq!(settings["downloadQuality"], "lossless");
     assert_eq!(settings["enabledPlaylistCategories"], json!(["pages/home"]));
@@ -124,6 +146,7 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
         ("settings", json!({"volume":2})),
         ("settings", json!({"musicQuality":"unknown"})),
         ("settings", json!({"cacheEnabled":"false"})),
+        ("settings", json!({"lyricSource":"unknown"})),
         ("player", json!({"list":[7], "index":2})),
         (
             "player",

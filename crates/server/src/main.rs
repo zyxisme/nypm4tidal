@@ -2,6 +2,7 @@
 //! [`tidal_api`], and the media / HLS proxies.
 
 mod api;
+mod lyrics;
 mod proxy;
 mod settings;
 mod tls;

@@ -687,10 +687,16 @@ impl UserProfile {
 
 // ---------------- lyrics ----------------
 
+pub mod lyrics;
+pub use lyrics::LyricSource;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct LyricPayload {
-    #[serde(default)]
+    pub source: Option<LyricSource>,
     pub lrc: Option<LyricText>,
+    pub tlyric: Option<LyricText>,
+    pub romalrc: Option<LyricText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

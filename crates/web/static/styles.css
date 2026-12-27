@@ -1337,8 +1337,25 @@ nav .right-part .avatar:hover {
     transform: rotate(360deg);
   }
 }
-.player .lyrics-button.active .svg-icon {
+.player .lyrics-button span {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 17px;
+  width: 17px;
+  border: 1.5px solid currentColor;
+  border-radius: 5px;
+}
+.player .lyrics-button.active {
   color: var(--color-primary);
+}
+@media (max-width: 960px) {
+  .player .right-control-buttons .container .volume-control .volume-bar {
+    width: 40px;
+  }
+  .player .right-control-buttons .button-icon {
+    margin: 2px;
+    padding: 6px;
+  }
 }
 
 /* range slider replacing vue-slider */
@@ -3776,11 +3793,61 @@ nav .right-part .avatar:hover {
   height: 22px;
   width: 22px;
 }
-.lyrics-page .left-side .controls .media-controls .lyric-switch-icon {
+.lyrics-page .lyric-toolbar {
+  position: absolute;
+  top: 28px;
+  right: 84px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 2;
+  border-radius: 12px;
+  background: var(--color-navbar-bg);
+  backdrop-filter: blur(16px);
+  padding: 4px;
+}
+.lyric-toolbar button,
+.lyric-toolbar select,
+.lyrics-empty button {
+  background: transparent;
   color: var(--color-text);
   font-size: 14px;
-  line-height: 14px;
-  opacity: 0.88;
+  font-weight: 600;
+  padding: 0 9px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.lyric-toolbar option {
+  background: var(--color-body-bg);
+  color: var(--color-text);
+}
+.lyric-toolbar button[aria-pressed="true"],
+.lyrics-empty button {
+  background: var(--color-primary-bg);
+  color: var(--color-primary);
+}
+.lyric-toolbar button:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+.lyric-toolbar button:enabled:hover,
+.lyric-toolbar select:hover {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.lyric-toolbar button:focus-visible,
+.lyric-toolbar select:focus-visible {
+  outline: 2px solid currentColor;
+}
+.lyrics-page.cover-only .lyric-toolbar > :not(.toggle-lyrics),
+.lyrics-page.cover-only .right-side {
+  display: none;
+}
+.lyrics-page.cover-only .left-side {
+  display: flex;
+  justify-content: center;
+  margin-right: 0;
 }
 .lyrics-page .left-side .cover {
   position: relative;
@@ -3814,6 +3881,17 @@ nav .right-part .avatar:hover {
   margin-right: 24px;
   z-index: 0;
   min-width: 0;
+  position: relative;
+}
+.lyrics-loading,
+.lyrics-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  z-index: 1;
 }
 .lyrics-page .right-side .lyrics-container {
   height: 100%;
@@ -3822,6 +3900,7 @@ nav .right-part .avatar:hover {
   padding-left: 78px;
   max-width: 460px;
   overflow-y: auto;
+  -webkit-mask-image: linear-gradient(transparent 70px, black 118px, black 91%, transparent);
   transition: 0.5s;
   scrollbar-width: none;
 }
@@ -3863,6 +3942,18 @@ nav .right-part .avatar:hover {
 .lyrics-page .right-side .lyrics-container .line.highlight .content {
   transform: scale(1);
 }
+.lyrics-page .right-side .lyrics-container .line .content .romaji,
+.lyrics-page .right-side .lyrics-container .line .content .translation {
+  display: block;
+  margin-top: 0.28em;
+  font-size: 0.74em;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.lyrics-page .right-side .lyrics-container .line .content .romaji {
+  font-size: 0.64em;
+}
+.lyrics-page .right-side .lyrics-container .line.untimed .content span,
 .lyrics-page .right-side .lyrics-container .line.highlight .content span {
   opacity: 0.98;
 }
@@ -3895,11 +3986,6 @@ nav .right-part .avatar:hover {
   background: var(--color-secondary-bg-for-transparent);
   opacity: 0.88;
 }
-.lyrics-page.no-lyric .left-side {
-  transition: all 0.5s;
-  transform: translateX(27vh);
-  margin-right: 0;
-}
 .lyrics-page .range-slider {
   --slider-fill: #060606;
 }
@@ -3917,6 +4003,24 @@ nav .right-part .avatar:hover {
   }
   .lyrics-page .right-side .lyrics-container {
     max-width: 100%;
+    padding-left: 24px;
+  }
+}
+@media (max-width: 460px) {
+  .lyrics-page .close-button {
+    top: 12px;
+    right: 8px;
+  }
+  .lyrics-page .close-button:last-child {
+    left: 8px !important;
+  }
+  .lyrics-page .lyric-toolbar {
+    top: 14px;
+    right: 56px;
+    max-width: calc(100% - 120px);
+  }
+  .lyric-toolbar select {
+    min-width: 0;
   }
 }
 @media screen and (min-width: 1200px) {

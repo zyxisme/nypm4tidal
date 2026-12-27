@@ -1,4 +1,4 @@
-//! Artwork and time/LRC utilities.
+//! Artwork and time utilities.
 
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -42,91 +42,6 @@ pub fn sync_cover_shadow(event: web_sys::Event) {
             .style()
             .set_property("background-image", &format!("url('{url}')"));
     }
-}
-
-/// A parsed LRC line with its raw timestamp key for alignment.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LyricLine {
-    pub time: f64,
-    pub raw_time: String,
-    pub content: String,
-}
-
-/// Parse an LRC document into structured lines (same semantics as upstream).
-pub fn parse_lrc_lines(input: &str) -> Vec<LyricLine> {
-    let mut lines: Vec<LyricLine> = Vec::new();
-    for raw in input.trim().lines() {
-        let mut rest = raw.trim();
-        let mut times: Vec<(f64, String)> = Vec::new();
-        while rest.starts_with('[') {
-            let Some(end) = rest.find(']') else {
-                break;
-            };
-            let tag = &rest[1..end];
-            if let Some((mm, ss)) = tag.split_once(':') {
-                let minutes: f64 = mm.parse().unwrap_or(-1.0);
-                if minutes < 0.0 {
-                    break;
-                }
-                let (sec_str, frac_str) = match ss.split_once('.') {
-                    Some((s, f)) => (s, Some(f)),
-                    None => match ss.split_once(':') {
-                        Some((s, f)) => (s, Some(f)),
-                        None => (ss, None),
-                    },
-                };
-                let seconds: f64 = sec_str.parse().unwrap_or(0.0);
-                let centis: f64 = frac_str
-                    .map(|f| {
-                        let two: String = f.chars().take(2).collect();
-                        if two.is_empty() {
-                            "00".to_string()
-                        } else if two.len() == 1 {
-                            format!("{two}0")
-                        } else {
-                            two
-                        }
-                    })
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .unwrap_or(0.0);
-                let raw_time = format!(
-                    "[{:02}:{:02}.{:02}]",
-                    minutes as i64, seconds as i64, centis as i64
-                );
-                times.push((minutes * 60.0 + seconds + centis * 0.01, raw_time));
-                rest = &rest[end + 1..];
-            } else {
-                break;
-            }
-        }
-        if times.is_empty() {
-            continue;
-        }
-        let text = rest.trim();
-        let content = if text.is_empty() {
-            rest.to_string()
-        } else {
-            text.to_string()
-        };
-        for (time, raw_time) in times {
-            let pos = lines
-                .binary_search_by(|l| {
-                    l.time
-                        .partial_cmp(&time)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .unwrap_or_else(|e| e);
-            lines.insert(
-                pos,
-                LyricLine {
-                    time,
-                    raw_time,
-                    content: content.clone(),
-                },
-            );
-        }
-    }
-    lines
 }
 
 fn date_from_ms(ms: i64) -> Option<js_sys::Date> {

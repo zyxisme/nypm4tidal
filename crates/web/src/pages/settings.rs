@@ -339,6 +339,49 @@ pub fn SettingsPage() -> impl IntoView {
 
                 <h3>"歌词"</h3>
                 <div class="item">
+                    <div class="left"><div class="title">"显示歌词"</div></div>
+                    <div class="right">
+                        <div class="toggle">
+                            <input id="show-lyrics" aria-label="显示歌词" type="checkbox"
+                                prop:checked=move || settings.with(|s| s.show_lyrics)
+                                on:change=move |ev| settings.update(|s| s.show_lyrics = event_target_checked(&ev))
+                            />
+                            <label for="show-lyrics"></label>
+                        </div>
+                    </div>
+                </div>
+                <div class="item">
+                    <div class="left">
+                        <div class="title">"歌词源"</div>
+                        <div class="description">"自动模式会向第三方查询歌名和歌手，优先选择含翻译和注音的版本。"</div>
+                    </div>
+                    <div class="right"><crate::lyrics::LyricSourceSelect /></div>
+                </div>
+                <div class="item">
+                    <div class="left"><div class="title">"显示歌词翻译"</div></div>
+                    <div class="right">
+                        <div class="toggle">
+                            <input id="show-lyrics-translation" aria-label="显示歌词翻译" type="checkbox"
+                                prop:checked=move || settings.with(|s| s.show_lyrics_translation)
+                                on:change=move |ev| settings.update(|s| s.show_lyrics_translation = event_target_checked(&ev))
+                            />
+                            <label for="show-lyrics-translation"></label>
+                        </div>
+                    </div>
+                </div>
+                <div class="item">
+                    <div class="left"><div class="title">"显示日语注音（罗马音）"</div></div>
+                    <div class="right">
+                        <div class="toggle">
+                            <input id="show-lyrics-romaji" aria-label="显示日语注音" type="checkbox"
+                                prop:checked=move || settings.with(|s| s.show_lyrics_romaji)
+                                on:change=move |ev| settings.update(|s| s.show_lyrics_romaji = event_target_checked(&ev))
+                            />
+                            <label for="show-lyrics-romaji"></label>
+                        </div>
+                    </div>
+                </div>
+                <div class="item">
                     <div class="left"><div class="title">"显示歌词背景"</div></div>
                     <div class="right">
                         <select

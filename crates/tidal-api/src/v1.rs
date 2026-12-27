@@ -766,16 +766,11 @@ impl TidalClient {
         };
         let synced = str_or(&body, "subtitles");
         let plain = str_or(&body, "lyrics");
-        if synced.contains("[") {
-            LyricPayload {
-                lrc: Some(LyricText { lyric: synced }),
-            }
-        } else if !plain.is_empty() {
-            LyricPayload {
-                lrc: Some(LyricText { lyric: plain }),
-            }
-        } else {
-            LyricPayload::default()
+        let lyric = if synced.contains('[') { synced } else { plain };
+        LyricPayload {
+            source: Some(shared::LyricSource::Tidal),
+            lrc: (!lyric.trim().is_empty()).then_some(LyricText { lyric }),
+            ..Default::default()
         }
     }
 
