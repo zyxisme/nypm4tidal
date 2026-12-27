@@ -2853,11 +2853,13 @@ nav .right-part .avatar:hover {
   font-size: 14px;
   opacity: 0.68;
   color: var(--color-text);
+  min-width: 0;
 }
 .downloads-page .downloads-toolbar .buttons,
 .downloads-page .downloads-batch .buttons {
   display: flex;
   align-items: center;
+  min-width: 0;
 }
 .downloads-page .downloads-toolbar .buttons .button-two-tone:last-child,
 .downloads-page .downloads-batch .buttons .button-two-tone:last-child {
@@ -3178,7 +3180,11 @@ nav .right-part .avatar:hover {
 
 @media (max-width: 1000px) {
   .downloads-page .download-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    /* Four fixed columns leave only about 60px per card on a 320px
+       viewport, making the cover, title and play affordance overlap.  Keep
+       the desktop four-column density when there is room, but let the grid
+       add as many sensible cards as fit on narrow screens. */
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
     gap: 24px 18px;
   }
   .downloads-page .tabs .tab {
@@ -3189,6 +3195,12 @@ nav .right-part .avatar:hover {
   }
 }
 @media (max-width: 700px) {
+  /* The desktop shell declares a 768px minimum.  Keep that guard for large
+     layouts, but do not force a horizontal document on the narrow layout
+     that the download manager (and the rest of the mobile rules) supports. */
+  html {
+    min-width: 0;
+  }
   .home .for-you-row {
     grid-template-columns: 1fr;
   }
@@ -3199,6 +3211,14 @@ nav .right-part .avatar:hover {
   }
   .downloads-page .downloads-toolbar .buttons {
     flex-wrap: wrap;
+    gap: 8px;
+  }
+  .downloads-page .download-grid {
+    /* Two cards still fit at 320px after main's side padding. */
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  }
+  .downloads-page .downloads-toolbar .buttons .button-two-tone {
+    margin-right: 0;
   }
   .downloads-page .tabs-row > * {
     min-width: 0;

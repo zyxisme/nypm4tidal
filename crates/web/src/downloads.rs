@@ -405,10 +405,20 @@ async fn perform_download(
     sync_task(ctx, task_id, true, |t| t.audio_started = true);
 
     // 1. Audio bytes (bulk of the work).
+    // ReadableStream can produce a progress callback for every small network
+    // chunk.  Updating a Leptos signal for each chunk makes the whole
+    // downloads page re-render hundreds of times per second on older
+    // Chromium (including Chrome 99).  The UI only displays integer percentages,
+    // so coalesce callbacks that would draw the same value.
+    let mut last_progress = 5u8;
     let audio = fetch_audio(&playback, signal.as_ref(), |fraction| {
         // Audio dominates the download: map progress to 10–80 %.
         let percent = 10.0 + (fraction.clamp(0.0, 1.0) * 70.0).min(70.0);
-        sync_task(ctx, task_id, false, |t| t.progress = percent as u8);
+        let percent = percent as u8;
+        if percent != last_progress {
+            last_progress = percent;
+            sync_task(ctx, task_id, false, |t| t.progress = percent);
+        }
     })
     .await?;
     let audio_len = audio.len() as u64;
