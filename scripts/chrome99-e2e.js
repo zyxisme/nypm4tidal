@@ -166,7 +166,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // These focused modes avoid downloading media or recording account details.
   const mode = process.env.E2E_MODE;
-  if (mode === 'fixtures' || mode === 'account') {
+  if (mode === 'fixtures' || mode === 'account' || mode === 'settings') {
     await require('./chrome99-regressions')({ mode, send, evaluate, goto, sleep, expect });
     expect(!events.some(e => e.method === 'Runtime.exceptionThrown' ||
       (e.method === 'Runtime.consoleAPICalled' && e.params.type === 'error')), 'no JS exceptions or console errors');

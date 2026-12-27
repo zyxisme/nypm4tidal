@@ -204,6 +204,26 @@ fn redirect_to_login(error: &str) -> Response {
 
 // ---------------- system ----------------
 
+pub async fn settings(State(state): State<AppState>) -> Response {
+    respond(state.settings.access(None).await)
+}
+
+pub async fn save_settings(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Form(params): Form<Params>,
+) -> Response {
+    if let Err(err) = require_marker(&headers) {
+        return fail(err);
+    }
+    let initialize = flag(&params, "initialize");
+    match state.settings.access(Some((params, initialize))).await {
+        Ok(snapshot) if initialize => ok(&snapshot),
+        Ok(_) => ok(&json!({"saved": true})),
+        Err(err) => fail(err),
+    }
+}
+
 pub async fn health() -> Response {
     ok(&json!({
         "status": "ok",

@@ -53,6 +53,7 @@ check "embedded wasm" "/nypm4tidal_bg.wasm" 200
 check "video player library" "/vendor/shaka-player.compiled.js" 200
 check "default cover" "/img/default-cover.svg" 200
 check "config" "/api/config" 200
+check "instance settings" "/api/settings" 200
 check "account" "/api/account" 200
 if [ "${SMOKE_ONLINE:-0}" = 1 ]; then
   check "search" "/api/search?keywords=daft+punk&kind=artist&limit=3" 200

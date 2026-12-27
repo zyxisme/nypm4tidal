@@ -3,7 +3,11 @@
 
 mod api;
 mod proxy;
+mod settings;
 mod tls;
+
+#[cfg(test)]
+mod settings_tests;
 
 use axum::{
     Router,
@@ -35,7 +39,7 @@ struct Args {
     /// Listen host (only expose the shared account on a trusted network)
     #[arg(long, env = "NYPMTIDAL_HOST", default_value = "127.0.0.1")]
     host: String,
-    /// Directory for the persisted TIDAL logins
+    /// Directory for persisted TIDAL logins, preferences and playback state
     #[arg(long, env = "NYPMTIDAL_DATA_DIR", default_value = "./data")]
     data_dir: String,
     /// Serve frontend from this directory instead of embedded assets (dev only)
@@ -59,6 +63,7 @@ fn default_port() -> u16 {
 #[derive(Clone)]
 pub struct AppState {
     pub client: Arc<tidal_api::TidalClient>,
+    settings: Arc<settings::Store>,
     /// Client for the media proxies: redirects are followed by hand so that
     /// every hop can be checked.
     pub media: reqwest::Client,
@@ -94,6 +99,7 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("media client: {e}"))?;
     let state = AppState {
         client: client.clone(),
+        settings: Arc::new(settings::Store::new(&client.config.data_dir)),
         media,
         tls: tls_config.is_some(),
         dist_dir: args.dist_dir.map(|d| Arc::new(std::path::PathBuf::from(d))),
@@ -137,6 +143,7 @@ fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(api::health))
         .route("/api/config", get(api::config))
+        .route("/api/settings", get(api::settings).post(api::save_settings))
         .route("/api/account", get(api::account))
         .route("/api/auth/login", get(api::auth_login))
         .route("/api/auth/callback", get(api::auth_callback))

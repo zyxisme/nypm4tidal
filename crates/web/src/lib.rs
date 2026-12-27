@@ -9,6 +9,7 @@ mod lyrics;
 mod mse;
 mod pages;
 mod player;
+mod preferences;
 mod store;
 mod util;
 
@@ -26,20 +27,26 @@ use wasm_bindgen::{JsCast, JsValue};
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn main() {
     console_error_panic_hook::set_once();
-    if let Some(document) = web_sys::window().and_then(|w| w.document()) {
-        if let Some(splash) = document.get_element_by_id("app") {
+    wasm_bindgen_futures::spawn_local(async {
+        let state = preferences::load().await;
+        if let Some(document) = web_sys::window().and_then(|w| w.document())
+            && let Some(splash) = document.get_element_by_id("app")
+        {
             splash.remove();
         }
-    }
-    leptos::mount::mount_to_body(App);
+        leptos::mount::mount_to_body(move || app(state));
+    });
 }
 
-#[component]
-fn App() -> impl IntoView {
-    let ctx = AppCtx::new();
+fn app(state: Result<shared::preferences::ClientState, String>) -> impl IntoView {
+    let offline = state.is_err();
+    let ctx = AppCtx::new(state.unwrap_or_default());
+    if offline {
+        ctx.toast("无法读取服务端设置，暂时使用默认设置");
+    }
+    preferences::watch(ctx);
     provide_context(ctx.clone());
     player::init_audio(&ctx);
-    player::restore_player(&ctx);
     player::spawn_ticker(ctx.clone());
     ctx.refresh_account();
     ctx.load_explore_categories();
@@ -58,7 +65,7 @@ fn App() -> impl IntoView {
     // Manual choices win over system appearance changes.
     let settings = ctx.settings;
     Effect::new(move |_| {
-        settings.with(store::Settings::apply_theme);
+        settings.with(store::apply_theme);
     });
     if let Some(query) =
         web_sys::window().and_then(|w| w.match_media(store::DARK_MEDIA_QUERY).ok().flatten())
@@ -66,22 +73,13 @@ fn App() -> impl IntoView {
         let on_change = Closure::<dyn FnMut()>::new(move || {
             settings.with_untracked(|s| {
                 if s.appearance == "auto" {
-                    s.apply_theme();
+                    store::apply_theme(s);
                 }
             });
         });
         query.set_onchange(Some(on_change.as_ref().unchecked_ref()));
         on_change.forget();
     }
-
-    // Persist player state for restoring on reload.
-    let ctx_persist = ctx.clone();
-    Effect::new(move |_| {
-        let state = ctx_persist.player.get();
-        if let Ok(value) = serde_json::to_value(&state) {
-            util::storage_set_json("player", &value);
-        }
-    });
 
     // Keyboard shortcuts matching upstream: Space toggles play/pause (unless
     // typing in an input or on the MV page); media keys control playback.

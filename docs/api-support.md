@@ -8,6 +8,8 @@
 |---|---|
 | `/health` | 运行状态、服务名、版本 |
 | `/config` | 地区、官方应用是否配置、支持的登录方式 |
+| `/settings` | 实例共享的 `settings`、`player` 和 `initialized`，首次读取返回默认值且不写盘 |
+| `POST /settings` | 表单字段 `settings`、`player`、`progress` 至少提供一个，字段值为 JSON 字符串 |
 | `/account` | 当前用户、`loggedIn`、`logins`、`canPlay` 等；登录成功不等于具备播放权限 |
 | `/auth/login`、`/auth/callback` | 官方应用授权跳转与回调，浏览器完成跳转 |
 | `POST /auth/device/start` | 创建设备码授权，返回流程 ID、验证地址、有效期和轮询间隔 |
@@ -16,6 +18,16 @@
 | `POST /auth/logout` | `login` 可为 `official`、`device` 或 `hires`，省略则退出所有方式 |
 
 授权持久化在服务端。不要把回调地址、设备码、令牌或带签名的媒体地址写入日志。多浏览器访问同一实例时共享用户与音乐库。
+
+## 客户端设置和播放状态
+
+服务端在数据目录的 `settings.json` 中保存一份实例级记录。读写沿用上述请求标记和响应规则，不需要 TIDAL 登录。具体字段见 [共享模型](../crates/shared/src/preferences.rs)。
+
+- `settings` 只提交改动的字段，如 `{"appearance":"dark","musicQuality":"lossless"}`。不同浏览器的独立修改会合并。
+- `player` 替换播放队列快照，包括当前歌曲、队列位置、插队歌曲和播放模式。加载中、正在播放等临时状态不会持久化。
+- `progress` 传 `{"id":7,"time":12.5,"duration":180}`，单位为秒。仅更新当前曲目 ID 匹配的进度。前端在播放进度变化约 10 秒、暂停和离开页面时保存进度。
+- 普通写入成功返回 `{"saved":true}`。旧版数据迁移另传 `initialize=true`，仅在尚无记录时写入，返回与读取接口相同的完整状态。
+- 下载文件、离线封面、歌词与下载任务仍留在浏览器。服务端不会接收下载文件或同步下载清单。
 
 ## 目录、发现和个性化
 

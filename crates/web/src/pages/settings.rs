@@ -186,63 +186,16 @@ pub fn SettingsPage() -> impl IntoView {
     let ctx_sv = StoredValue::new(app);
     let navigate = use_navigate();
 
-    let update_settings = move |f: &dyn Fn(&mut crate::store::Settings)| {
-        settings.update(|s| {
-            f(s);
-            s.save();
-        });
-        let current = settings.get_untracked();
-        current.apply_theme();
-    };
-
-    let appearance_change = {
-        let update_settings = update_settings.clone();
-        move |ev| {
-            let value = event_target_value(&ev);
-            update_settings(&|s| s.appearance = value.clone());
-        }
-    };
-    let theme_change = {
-        let update_settings = update_settings.clone();
-        move |ev| {
-            let value = event_target_value(&ev);
-            update_settings(&|s| s.theme_color = value.clone());
-        }
-    };
-    let lang_change = {
-        let update_settings = update_settings.clone();
-        move |ev| {
-            let value = event_target_value(&ev);
-            update_settings(&|s| s.lang = value.clone());
-        }
-    };
-    let quality_change = {
-        let update_settings = update_settings.clone();
-        move |ev| {
-            let value = event_target_value(&ev);
-            update_settings(&|s| s.music_quality = value.clone());
-        }
-    };
-    let download_quality_change = {
-        let update_settings = update_settings.clone();
-        move |ev| {
-            let value = event_target_value(&ev);
-            update_settings(&|s| s.download_quality = value.clone());
-        }
-    };
-    let lyrics_bg_change = {
-        let update_settings = update_settings.clone();
-        move |ev| {
-            let value = event_target_value(&ev);
-            update_settings(&|s| s.lyrics_background = value.clone());
-        }
-    };
-    let font_change = {
-        let update_settings = update_settings.clone();
-        move |ev| {
-            let value: u32 = event_target_value(&ev).parse().unwrap_or(28);
-            update_settings(&|s| s.lyric_font_size = value);
-        }
+    let appearance_change = move |ev| settings.update(|s| s.appearance = event_target_value(&ev));
+    let theme_change = move |ev| settings.update(|s| s.theme_color = event_target_value(&ev));
+    let lang_change = move |ev| settings.update(|s| s.lang = event_target_value(&ev));
+    let quality_change = move |ev| settings.update(|s| s.music_quality = event_target_value(&ev));
+    let download_quality_change =
+        move |ev| settings.update(|s| s.download_quality = event_target_value(&ev));
+    let lyrics_bg_change =
+        move |ev| settings.update(|s| s.lyrics_background = event_target_value(&ev));
+    let font_change = move |ev| {
+        settings.update(|s| s.lyric_font_size = event_target_value(&ev).parse().unwrap_or(28));
     };
 
     view! {
@@ -407,13 +360,7 @@ pub fn SettingsPage() -> impl IntoView {
                                 id="show-lyrics-time"
                                 type="checkbox"
                                 prop:checked=move || settings.get().show_lyrics_time
-                                on:change={
-                                    let update_settings = update_settings.clone();
-                                    move |ev| {
-                                        let checked = event_target_checked(&ev);
-                                        update_settings(&|s| s.show_lyrics_time = checked);
-                                    }
-                                }
+                                on:change=move |ev| settings.update(|s| s.show_lyrics_time = event_target_checked(&ev))
                             />
                             <label for="show-lyrics-time"></label>
                         </div>
@@ -443,13 +390,7 @@ pub fn SettingsPage() -> impl IntoView {
                                 id="sub-title-default"
                                 type="checkbox"
                                 prop:checked=move || settings.get().sub_title_default
-                                on:change={
-                                    let update_settings = update_settings.clone();
-                                    move |ev| {
-                                        let checked = event_target_checked(&ev);
-                                        update_settings(&|s| s.sub_title_default = checked);
-                                    }
-                                }
+                                on:change=move |ev| settings.update(|s| s.sub_title_default = event_target_checked(&ev))
                             />
                             <label for="sub-title-default"></label>
                         </div>
@@ -463,14 +404,11 @@ pub fn SettingsPage() -> impl IntoView {
                                 id="enable-reversed-mode"
                                 type="checkbox"
                                 prop:checked=move || settings.get().enable_reversed_mode
-                                on:change={
-                                    let update_settings = update_settings.clone();
-                                    move |ev| {
-                                        let checked = event_target_checked(&ev);
-                                        update_settings(&|s| s.enable_reversed_mode = checked);
-                                        if !checked {
-                                            ctx_sv.with_value(|ctx| ctx.player.update(|p| p.reversed = false));
-                                        }
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    settings.update(|s| s.enable_reversed_mode = checked);
+                                    if !checked {
+                                        app.player.update(|p| p.reversed = false);
                                     }
                                 }
                             />
@@ -486,13 +424,7 @@ pub fn SettingsPage() -> impl IntoView {
                                 id="nyancat-style"
                                 type="checkbox"
                                 prop:checked=move || settings.get().nyancat_style
-                                on:change={
-                                    let update_settings = update_settings.clone();
-                                    move |ev| {
-                                        let checked = event_target_checked(&ev);
-                                        update_settings(&|s| s.nyancat_style = checked);
-                                    }
-                                }
+                                on:change=move |ev| settings.update(|s| s.nyancat_style = event_target_checked(&ev))
                             />
                             <label for="nyancat-style"></label>
                         </div>
@@ -523,13 +455,7 @@ pub fn SettingsPage() -> impl IntoView {
                                 id="cache-enabled"
                                 type="checkbox"
                                 prop:checked=move || settings.get().cache_enabled
-                                on:change={
-                                    let update_settings = update_settings.clone();
-                                    move |ev| {
-                                        let checked = event_target_checked(&ev);
-                                        update_settings(&|s| s.cache_enabled = checked);
-                                    }
-                                }
+                                on:change=move |ev| settings.update(|s| s.cache_enabled = event_target_checked(&ev))
                             />
                             <label for="cache-enabled"></label>
                         </div>

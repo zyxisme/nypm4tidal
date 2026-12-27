@@ -25,6 +25,95 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     source: '(' + installFixtures.toString() + ')()',
   });
 
+  if (mode === 'settings') {
+    // Only run against a disposable, empty --data-dir. All TIDAL calls stay stubbed.
+    await goto('/settings?case=preferences', 700);
+    const read = "fetch('/api/settings').then(r=>r.json())";
+    const initial = await evaluate(read);
+    if (initial.initialized !== false) throw new Error('settings test needs an empty test instance');
+    expect(await evaluate('settingsWrites === 0'), 'opening the app does not write defaults');
+    await evaluate(`localStorage.setItem('nypm4tidal.settings', JSON.stringify({
+      themeColor:'ocean', lang:'tr', lyricsBackground:'blur', musicQuality:'hires', volume:1,
+      downloadQuality:'obsolete', retiredOption:true
+    }));
+    localStorage.setItem('nypm4tidal.player', JSON.stringify({
+      current:{id:7,title:'Test 7',duration:10}, list:[7,7,9], index:1, repeat_mode:'One',
+      playing:true, loading:true, volume:0.35, time:3.5, duration:10
+    }));
+    localStorage.setItem('other.app','untouched')`);
+    await goto('/settings?case=unavailable', 700);
+    await wait("!!document.querySelector('.settings-page') && settingsWrites === 0 && !!localStorage.getItem('nypm4tidal.player')", 'failed settings read preserves legacy data without saving defaults');
+    await goto('/settings?case=preferences', 700);
+    const clean = "!localStorage.getItem('nypm4tidal.settings') && !localStorage.getItem('nypm4tidal.player')";
+    await wait(clean + " && localStorage.getItem('other.app') === 'untouched'", 'one-time migration removes only legacy keys');
+    expect(await evaluate(read + ".then(({settings:s})=>s.lang==='tr' && s.downloadQuality==='high' && !('retiredOption' in s))"), 'invalid legacy fields do not discard other preferences');
+    const volume = "document.querySelector('.player .volume-slider')";
+    await wait(volume + "?.value === '0.35' && document.querySelector('.player .play use')?.getAttribute('href') === '#icon-play'", 'restored queue is paused with its real volume');
+    const select = (option, value) => evaluate(`(() => {
+      const el = document.querySelector('.settings-page option[value="${option}"]').parentElement;
+      el.value = '${value}';
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await select('dark', 'dark');
+    await select('dynamic', 'dynamic');
+    await select('36', '36');
+    await evaluate(`(() => {
+      const download = document.querySelectorAll('.settings-page select')[6];
+      download.value = 'lossless';
+      download.dispatchEvent(new Event('change',{bubbles:true}));
+      document.querySelectorAll('.settings-page input[type=checkbox]').forEach(el=>el.click());
+    })()`);
+    await evaluate(`(() => {
+      const el = ${volume};
+      el.value = '0.47';
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await evaluate("document.querySelector('.player [title=静音]').click()");
+    await wait(read + ".then(({settings:s,player:p})=>s.appearance==='dark' && s.lyricsBackground==='dynamic' && s.volume===0 && s.volumeBeforeMute===0.47 && p.index===1 && p.time===3.5)", 'server retains rapid edits and migrated progress');
+    await evaluate("localStorage.setItem('nypm4tidal.settings', JSON.stringify({appearance:'light'}))");
+    await goto('/settings?case=preferences', 700);
+    await wait(clean + " && settingsWrites === 0 && document.body.dataset.theme === 'dark'", 'stale settings cannot overwrite the server');
+    await evaluate("localStorage.clear()");
+    await goto('/settings?case=preferences', 700);
+    await wait(`document.querySelector('.settings-page option[value=dynamic]')?.selected &&
+      document.querySelector('.settings-page option[value=ocean]')?.selected &&
+      document.querySelector('.settings-page option[value=tr]')?.selected &&
+      ${volume}?.value === '0'`, 'empty browser restores appearance, language, lyrics and mute');
+    expect(await evaluate(`[...document.querySelectorAll('.settings-page select')].map(e=>e.value).join() === 'tr,dark,ocean,hires,dynamic,36,lossless' &&
+      [...document.querySelectorAll('.settings-page input[type=checkbox]')].map(e=>Number(e.checked)).join() === '1,1,1,1,0'`), 'all settings controls match their saved values');
+    await evaluate("document.querySelector('.player [title=静音]').click()");
+    await wait(volume + "?.value === '0.47'", 'unmute recovers the saved volume');
+    await evaluate("document.querySelector('.player .play').click()");
+    await wait("document.querySelector('.player .play use')?.getAttribute('href') === '#icon-pause' && +document.querySelector('.player .progress-bar input').value > 3.8", 'resume advances beyond the restored position', 2500);
+    await evaluate("document.querySelector('.player .play').click()");
+    await wait(read + ".then(({settings:s,player:p})=>s.volume===0.47 && p.time>3.5 && p.time<10)", 'pause saves progress');
+    await goto('/explore?case=preferences', 700);
+    await evaluate("document.querySelector('.explore-page .more').click()");
+    await evaluate("document.querySelectorAll('.explore-page .cats span')[1].click()");
+    await wait(read + ".then(({settings:s})=>s.enabledPlaylistCategories.join()==='pages/home')", 'explore category edits reach the server');
+    await goto('/library?case=preferences', 700);
+    await evaluate("document.querySelector('.tab.dropdown .icon').click()");
+    await evaluate("document.querySelectorAll('.library-page .menu .item')[1].click()");
+    await wait(read + ".then(({settings:s})=>s.playlistFilter==='mine')", 'library filter saved');
+    await goto('/downloads?case=preferences', 700);
+    await evaluate(`(() => {
+      const el = document.querySelector('.download-sort select');
+      el.value = '专辑名';
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await wait(read + ".then(({settings:s})=>s.downloadSort==='album' && s.downloadAscending)", 'download sorting saved');
+    await goto('/downloads?case=preferences', 700);
+    await wait("document.querySelector('.download-sort select')?.value==='专辑名' && document.querySelector('.download-sort button')?.textContent==='↑'", 'download order restored');
+    await goto('/settings?case=preferences', 700);
+    await evaluate('window.failNextSave = true');
+    await select('light', 'light');
+    await wait("settingsWrites === 1 && document.body.dataset.theme === 'light'", 'local edits still work during a write failure');
+    await select('forest', 'forest');
+    await wait(read + ".then(({settings:s})=>s.appearance==='light' && s.themeColor==='forest' && s.musicQuality==='hires')", 'retry combines pending edits after temporary failure');
+    expect(await evaluate(clean), 'no settings or player writes to browser storage');
+    return;
+  }
+
   await checkArtwork({ send, evaluate, goto, expect, wait });
 
   await goto('/daily?case=empty', 700);
@@ -87,18 +176,20 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate(action('从歌单中删除') + '.click()');
   await wait("window.removed === 'id=one-list&index=200&trackId=7'", 'deletion sends exact position and ID');
   await evaluate(row + ".dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))");
-  await wait("JSON.parse(localStorage.getItem('nypm4tidal.player'))?.index === 1", 'double click selects the second occurrence');
+  await wait("savedPlayer?.index === 1", 'double click selects the second occurrence');
   await wait("document.querySelector('.player .play use')?.getAttribute('href')?.includes('pause')", 'browser plays local silent audio');
   await evaluate("document.querySelector('.player [title=\"随机播放\"]').click()");
-  await wait("JSON.parse(localStorage.getItem('nypm4tidal.player')).shuffled_list.slice().sort().join(',') === '7,7,9'", 'shuffle preserves repeats');
+  await wait("savedPlayer.shuffled_list.slice().sort().join(',') === '7,7,9'", 'shuffle preserves repeats');
   await context();
   await evaluate(action('下载') + '.click()');
   await wait("!!document.querySelector('.player [title^=\"已下载\"]')", 'local test audio saved in IndexedDB');
   await evaluate('(' + seedDownloads.toString() + ')()');
-  await goto('/downloads?case=offline', 850);
-  await wait("document.querySelectorAll('.downloads-page .cover-row .item').length === 3", 'downloads open as albums, keeping same-title releases separate');
+  await wait("navigator.serviceWorker.controller && caches.match('/').then(Boolean)", 'offline app shell ready');
   await send('Network.enable');
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+  await goto('/downloads?case=offline', 850);
+  await wait("document.querySelectorAll('.downloads-page .cover-row .item').length === 3", 'downloads open as albums, keeping same-title releases separate');
+  expect(await evaluate("!navigator.onLine && !settingsWrites && !localStorage.getItem('nypm4tidal.player')"), 'offline launch does not persist defaults');
   await checkDownloads({ send, evaluate, wait, expect });
   await wait("document.querySelector('.player .play use')?.getAttribute('href')?.includes('pause')", 'offline playback starts from IndexedDB');
   expect(await evaluate('!playbackRequests'), 'offline playback uses no playback API');
@@ -155,7 +246,7 @@ async function checkDownloads({ send, evaluate, wait, expect }) {
   const page = "document.querySelector('.downloads-page')";
   const cards = page + ".querySelectorAll('.cover-row .item')";
   const rows = page + ".querySelectorAll('.track.downloads .title')";
-  const player = "JSON.parse(localStorage.getItem('nypm4tidal.player'))";
+  const player = "savedPlayer";
   const click = selector => evaluate(page + ".querySelector('" + selector + "').click()");
   const tab = index => evaluate(page + ".querySelectorAll('.tab')[" + index + "].click()");
   const search = value => evaluate(`(() => {
@@ -317,6 +408,8 @@ function installFixtures() {
     }, true);
   }
   const native = window.fetch.bind(window);
+  window.savedPlayer = {};
+  window.settingsWrites = 0;
   const result = (data, status = 200) => new Response(JSON.stringify(data), { status });
   const user = { id: 8, nickname: 'Test' };
   const track = (id, index) => ({ id, index, title: 'Test ' + id, duration: 10, streamReady: true, allowStreaming: true });
@@ -333,6 +426,22 @@ function installFixtures() {
     const kind = url.searchParams.get('kind');
     const page = (items, limit, total, loadedItems) => result({ items, limit, total, loadedItems, offset });
     switch (path) {
+      case '/api/settings': {
+        const write = input.method === 'POST';
+        if (write) window.settingsWrites++;
+        if (test === 'unavailable') return result({ message: 'unavailable' }, 503);
+        if (write && window.failNextSave) {
+          window.failNextSave = false;
+          return result({ message: 'write failed' }, 503);
+        }
+        if (test === 'preferences' || (!write && test === 'offline')) return native(input, options);
+        if (write) {
+          const params = new URLSearchParams(await input.text());
+          if (params.has('player')) window.savedPlayer = JSON.parse(params.get('player'));
+          return result({ saved: true });
+        }
+        return result({ initialized: true, settings: {}, player: {} });
+      }
       case '/api/account':
         return result(test === 'offline' ? {} : { loggedIn: true, canPlay: true, user, logins: ['device'] });
       case '/api/auth/logout':

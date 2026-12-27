@@ -253,7 +253,7 @@ pub fn LyricsPage() -> impl IntoView {
                     };
                     let duration = if duration > 0.0 { duration } else { 1.0 };
                     let progress = (state.time / duration).clamp(0.0, 1.0) * 100.0;
-                    let volume_pct = (state.volume * 100.0).clamp(0.0, 100.0);
+                    let volume_pct = (settings.volume * 100.0).clamp(0.0, 100.0);
                     let playing = state.playing;
                     let repeat_mode = state.repeat_mode;
                     let shuffle = state.shuffle;
@@ -283,9 +283,9 @@ pub fn LyricsPage() -> impl IntoView {
                             player::set_volume(&ctx, value);
                         }
                     };
-                    let volume_icon = if state.volume == 0.0 {
+                    let volume_icon = if settings.volume == 0.0 {
                         "volume-mute"
-                    } else if state.volume <= 0.5 {
+                    } else if settings.volume <= 0.5 {
                         "volume-half"
                     } else {
                         "volume"
@@ -365,7 +365,7 @@ pub fn LyricsPage() -> impl IntoView {
                                                     min="0"
                                                     max="1"
                                                     step="0.01"
-                                                    prop:value=format!("{:.2}", state.volume)
+                                                    prop:value=format!("{:.2}", settings.volume)
                                                     style=format!("--percent:{volume_pct:.2}%")
                                                     on:input=on_volume.clone()
                                                     on:change=on_volume.clone()

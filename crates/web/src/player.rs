@@ -100,7 +100,7 @@ pub fn init_audio(ctx: &AppCtx) {
                 let time = a.current_time();
                 let duration = a.duration();
                 ctx.player.update(|p| {
-                    if p.current.is_some() {
+                    if p.current.is_some() && !p.loading && !a.src().is_empty() {
                         p.time = if time.is_finite() { time } else { 0.0 };
                         if duration.is_finite() && duration > 0.0 {
                             p.duration = duration;
@@ -259,37 +259,6 @@ fn update_media_session(ctx: &AppCtx, track: &Track, playing: bool) {
     }
 }
 
-pub fn restore_player(ctx: &AppCtx) {
-    let mut restored = false;
-    if let Some(raw) = util::storage_get("player") {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if value.get("current").map(|c| !c.is_null()).unwrap_or(false) {
-                if let Ok(mut ui) = serde_json::from_value::<crate::store::PlayerUi>(value) {
-                    ui.playing = false;
-                    ui.loading = false;
-                    ctx.player.update(|p| *p = ui);
-                    restored = true;
-                }
-            }
-        }
-    }
-    if restored {
-        let settings = ctx.settings.get_untracked();
-        ctx.player.update(|p| {
-            p.volume = settings.volume;
-            p.enabled = true;
-        });
-        util::set_document_title(APP_NAME);
-    }
-}
-
-fn save_player_state(ctx: &AppCtx) {
-    let state = ctx.player.get_untracked();
-    if let Ok(value) = serde_json::to_value(state) {
-        util::storage_set_json("player", &value);
-    }
-}
-
 /// Point the audio element at a playable URL and start it.
 fn attach_source(ctx: &AppCtx, generation: u64, url: &str, autoplay: bool) {
     let Some(a) = audio() else {
@@ -297,8 +266,12 @@ fn attach_source(ctx: &AppCtx, generation: u64, url: &str, autoplay: bool) {
     };
     a.set_src(url);
     a.set_volume(ctx.settings.get_untracked().volume.clamp(0.0, 1.0));
-    a.set_muted(false);
     a.load();
+    // Before metadata arrives this sets the media element's default start position.
+    let offset = ctx.player.with_untracked(|p| p.time);
+    if offset > 0.0 {
+        a.set_current_time(offset);
+    }
     if !autoplay {
         ctx.player.update(|p| p.loading = false);
         return;
@@ -366,18 +339,19 @@ fn fail_track(ctx: &AppCtx, generation: u64, message: String) {
 
 /// Start playing an already-resolved track.
 pub fn start_track(ctx: &AppCtx, track: Track, autoplay: bool) {
+    start_track_at(ctx, track, autoplay, 0.0);
+}
+
+fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64) {
     let generation = next_generation();
     ctx.player.update(|p| {
         p.current = Some(track.clone());
         p.playing = false;
         p.loading = true;
-        p.time = 0.0;
+        p.time = offset;
         p.duration = track.duration_ms() as f64 / 1000.0;
-        p.enabled = true;
-        p.muted = false;
     });
     ctx.lyrics.set(crate::store::LyricState::default());
-    save_player_state(ctx);
     update_media_session(ctx, &track, false);
     if autoplay {
         util::set_document_title(&format!(
@@ -915,8 +889,14 @@ pub fn resume(ctx: &AppCtx) {
         return;
     };
     if a.src().is_empty() {
-        if let Some(track) = ctx.player.get_untracked().current {
-            start_track(ctx, track, true);
+        let state = ctx.player.get_untracked();
+        if let Some(track) = state.current {
+            let offset = if state.time >= state.duration {
+                0.0
+            } else {
+                state.time
+            };
+            start_track_at(ctx, track, true, offset);
         }
         return;
     }
@@ -928,7 +908,6 @@ pub fn resume(ctx: &AppCtx) {
                 if JsFuture::from(promise).await.is_ok() {
                     ctx.player.update(|p| {
                         p.playing = true;
-                        p.enabled = true;
                     });
                     if let Some(track) = ctx.player.get_untracked().current {
                         util::set_document_title(&format!(
@@ -966,41 +945,32 @@ pub fn seek(ctx: &AppCtx, seconds: f64) {
 }
 
 pub fn set_volume(ctx: &AppCtx, volume: f64) {
-    let v = volume.clamp(0.0, 1.0);
+    let volume = volume.clamp(0.0, 1.0);
     if let Some(a) = audio() {
-        a.set_volume(v);
-        a.set_muted(false);
+        a.set_volume(volume);
     }
-    ctx.player.update(|p| {
-        p.volume = v;
-        p.muted = false;
-        if v > 0.0 {
-            p.volume_before_mute = v;
+    ctx.settings.update(|s| {
+        if volume > 0.0 {
+            s.volume_before_mute = volume;
+        } else if s.volume > 0.0 {
+            s.volume_before_mute = s.volume;
         }
+        s.volume = volume;
     });
 }
 
 pub fn toggle_mute(ctx: &AppCtx) {
-    let state = ctx.player.get_untracked();
-    let new_volume = if state.volume == 0.0 {
-        if state.volume_before_mute > 0.0 {
-            state.volume_before_mute
+    let s = ctx.settings.get_untracked();
+    set_volume(
+        ctx,
+        if s.volume > 0.0 {
+            0.0
+        } else if s.volume_before_mute > 0.0 {
+            s.volume_before_mute
         } else {
             1.0
-        }
-    } else {
-        0.0
-    };
-    if let Some(a) = audio() {
-        a.set_volume(new_volume);
-    }
-    ctx.player.update(|p| {
-        if new_volume == 0.0 && p.volume > 0.0 {
-            p.volume_before_mute = p.volume;
-        }
-        p.volume = new_volume;
-        p.muted = new_volume == 0.0;
-    });
+        },
+    );
 }
 
 pub fn cycle_repeat(ctx: &AppCtx) {

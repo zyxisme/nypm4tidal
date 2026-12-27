@@ -1,6 +1,7 @@
 //! Download browsing uses only local metadata. A collaboration can belong to
 //! several artist cards, which all share the same underlying song.
 use crate::cache::{self, SongMeta};
+pub(super) use shared::preferences::DownloadSort as SortKey;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -51,24 +52,13 @@ impl ViewMode {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SortKey {
-    Date,
-    Title,
-    Artist,
-    Album,
-    Size,
-}
-
-impl SortKey {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Date => "下载时间",
-            Self::Title => "歌曲名",
-            Self::Artist => "艺人",
-            Self::Album => "专辑名",
-            Self::Size => "文件大小",
-        }
+pub(super) fn sort_label(key: SortKey) -> &'static str {
+    match key {
+        SortKey::Date => "下载时间",
+        SortKey::Title => "歌曲名",
+        SortKey::Artist => "艺人",
+        SortKey::Album => "专辑名",
+        SortKey::Size => "文件大小",
     }
 }
 

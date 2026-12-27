@@ -92,9 +92,8 @@ pub async fn api(path: &str, params: &[(&str, String)]) -> Result<Value, String>
     read_response(get_response(&url).await?).await
 }
 
-/// A form POST. The server only accepts changes with its marker header.
-pub async fn api_post(path: &str, params: &[(&str, String)]) -> Result<Value, String> {
-    let window = web_sys::window().ok_or_else(|| "无窗口对象".to_string())?;
+/// The server only accepts form changes with its marker header.
+fn post_options(body: &str) -> Result<RequestInit, String> {
     let opts = RequestInit::new();
     opts.set_method("POST");
     let headers = Headers::new().map_err(|e| format!("{e:?}"))?;
@@ -105,7 +104,16 @@ pub async fn api_post(path: &str, params: &[(&str, String)]) -> Result<Value, St
         .set("x-nypm4tidal", "1")
         .map_err(|e| format!("{e:?}"))?;
     opts.set_headers(&headers);
-    opts.set_body(&JsValue::from_str(&build_query(params)));
+    opts.set_body(&JsValue::from_str(body));
+    Ok(opts)
+}
+
+pub async fn api_post(path: &str, params: &[(&str, String)]) -> Result<Value, String> {
+    request(path, post_options(&build_query(params))?).await
+}
+
+async fn request(path: &str, opts: RequestInit) -> Result<Value, String> {
+    let window = web_sys::window().ok_or_else(|| "无窗口对象".to_string())?;
     let request = Request::new_with_str_and_init(&format!("/api{path}"), &opts)
         .map_err(|e| format!("{e:?}"))?;
     let promise = window.fetch_with_request(&request);
@@ -113,6 +121,26 @@ pub async fn api_post(path: &str, params: &[(&str, String)]) -> Result<Value, St
         .await
         .map_err(|_| "无法连接到 nypm4tidal 服务".to_string())?;
     read_response(value).await
+}
+
+/// A stalled settings request must not block access to offline downloads.
+pub async fn settings(params: &[(&str, String)]) -> Result<Value, String> {
+    let opts = if params.is_empty() {
+        RequestInit::new()
+    } else {
+        let body = build_query(params);
+        let opts = post_options(&body)?;
+        // Keep small edits alive through navigation. Large queues can exceed
+        // the browser's 64 KiB keepalive budget.
+        if body.len() < 60_000 {
+            let _ = js_sys::Reflect::set(&opts, &"keepalive".into(), &JsValue::TRUE);
+        }
+        opts
+    };
+    let controller = web_sys::AbortController::new().map_err(|e| format!("{e:?}"))?;
+    opts.set_signal(Some(&controller.signal()));
+    let _timeout = gloo_timers::callback::Timeout::new(4000, move || controller.abort());
+    request("/settings", opts).await
 }
 
 pub fn parse<T: DeserializeOwned>(value: Value) -> Result<T, String> {

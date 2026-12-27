@@ -50,7 +50,7 @@ docker run --rm -p 127.0.0.1:3000:3000 -v nypm4tidal-data:/data nypm4tidal
 |---|---|---|---|
 | `--port` | `NYPMTIDAL_PORT` / `PORT` | `3000` | 命令行优先，其次是应用专用变量 |
 | `--host` | `NYPMTIDAL_HOST` | `127.0.0.1` | 监听地址 |
-| `--data-dir` | `NYPMTIDAL_DATA_DIR` | `./data` | 持久化登录及待完成的授权 |
+| `--data-dir` | `NYPMTIDAL_DATA_DIR` | `./data` | 持久化登录、待完成的授权、客户端设置和播放状态 |
 | `--dist-dir` | `NYPMTIDAL_DIST_DIR` | 发布版内嵌 | 开发时从磁盘读取前端 |
 | `--tls-cert` | `NYPMTIDAL_TLS_CERT` | 无 | PEM 证书链 |
 | `--tls-key` | `NYPMTIDAL_TLS_KEY` | 无 | PEM 私钥，必须与证书同时提供 |
@@ -86,5 +86,6 @@ location / {
 ## 4. 数据与升级
 
 - `sessions.json` 和 `pending-logins.json` 包含敏感授权数据。限制目录访问权限，不要将它们放在静态文件目录、版本控制或公开备份中。升级时保留数据目录，替换可执行文件并重启即可。
-- `nypm4tidal.settings` 与 `nypm4tidal.player` 属于浏览器 localStorage；离线内容属于当前来源的 `nypm4tidal` IndexedDB。切换协议、域名或端口后，浏览器不会共享这些数据。退出服务端账号不会自动清理本地下载。
+- 所有客户端共用数据目录中的 `settings.json`，其中包括播放队列和进度。升级后如需导入旧浏览器的偏好，请先用该浏览器从原地址打开新版页面。服务端已有记录时不会再导入。退出账号会保留设置和播放队列。
+- 离线内容保存在当前来源的 `nypm4tidal` IndexedDB。切换协议、域名或端口后，浏览器不会共享下载。退出服务端账号不会清理本地下载。
 - Service Worker 需要 HTTPS 或受信任的本机来源，仅管理应用静态资源，不保存 API 响应。浏览器清理站点数据或存储空间不足仍有可能丢失本地内容。

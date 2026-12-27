@@ -1,10 +1,10 @@
 //! Global reactive application state, mirroring YesPlayMusic's Vuex store.
 
-use crate::{api, util};
+use crate::api;
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde::{Deserialize, Serialize};
+pub use shared::preferences::{PlayerUi, PlaylistSource, RepeatMode, Settings};
 use shared::{Artist, LikedIds, Playlist, Track, UserProfile, Video};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -12,224 +12,6 @@ pub const DARK_MEDIA_QUERY: &str = "(prefers-color-scheme: dark)";
 
 /// Pseudo playlist id of the user's liked tracks on the library page.
 pub const LIKED_PLAYLIST_ID: &str = "liked";
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
-pub enum RepeatMode {
-    #[default]
-    Off,
-    On,
-    One,
-}
-
-impl RepeatMode {
-    pub fn next(&self) -> Self {
-        match self {
-            Self::Off => Self::On,
-            Self::On => Self::One,
-            Self::One => Self::Off,
-        }
-    }
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
-pub struct PlaylistSource {
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub path: String,
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
-pub struct PlayerUi {
-    #[serde(default)]
-    pub current: Option<Track>,
-    #[serde(default)]
-    pub list: Vec<i64>,
-    #[serde(default)]
-    pub index: usize,
-    #[serde(default)]
-    pub shuffled_list: Vec<i64>,
-    #[serde(default)]
-    pub shuffled_index: usize,
-    /// Original queue index of each shuffled occurrence, including repeats.
-    #[serde(default)]
-    pub shuffled_positions: Vec<usize>,
-    #[serde(default)]
-    pub play_next_list: Vec<i64>,
-    #[serde(default)]
-    pub playing: bool,
-    #[serde(default)]
-    pub loading: bool,
-    #[serde(default)]
-    pub time: f64,
-    #[serde(default)]
-    pub duration: f64,
-    #[serde(default = "default_volume")]
-    pub volume: f64,
-    #[serde(default = "default_volume")]
-    pub volume_before_mute: f64,
-    #[serde(default)]
-    pub muted: bool,
-    #[serde(default)]
-    pub repeat_mode: RepeatMode,
-    #[serde(default)]
-    pub shuffle: bool,
-    #[serde(default)]
-    pub reversed: bool,
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub is_personal_fm: bool,
-    #[serde(default)]
-    pub playlist_source: PlaylistSource,
-}
-
-fn default_volume() -> f64 {
-    1.0
-}
-
-impl Default for PlayerUi {
-    fn default() -> Self {
-        Self {
-            current: None,
-            list: Vec::new(),
-            index: 0,
-            shuffled_list: Vec::new(),
-            shuffled_index: 0,
-            shuffled_positions: Vec::new(),
-            play_next_list: Vec::new(),
-            playing: false,
-            loading: false,
-            time: 0.0,
-            duration: 0.0,
-            volume: default_volume(),
-            volume_before_mute: default_volume(),
-            muted: false,
-            repeat_mode: RepeatMode::Off,
-            shuffle: false,
-            reversed: false,
-            enabled: false,
-            is_personal_fm: false,
-            playlist_source: PlaylistSource::default(),
-        }
-    }
-}
-
-impl PlayerUi {
-    pub fn active_list(&self) -> &[i64] {
-        if self.shuffle && !self.shuffled_list.is_empty() {
-            &self.shuffled_list
-        } else {
-            &self.list
-        }
-    }
-
-    pub fn active_index(&self) -> usize {
-        if self.shuffle && !self.shuffled_list.is_empty() {
-            self.shuffled_index
-        } else {
-            self.index
-        }
-    }
-
-    pub fn set_active_index(&mut self, index: usize) {
-        if self.shuffle && !self.shuffled_list.is_empty() {
-            self.shuffled_index = index;
-            if let Some(original) = self.shuffled_positions.get(index) {
-                self.index = *original;
-            } else if let Some(id) = self.shuffled_list.get(index)
-                && let Some(original) = self.list.iter().position(|item| item == id)
-            {
-                self.index = original;
-            }
-        } else {
-            self.index = index;
-        }
-    }
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct Settings {
-    #[serde(default = "default_lang")]
-    pub lang: String,
-    #[serde(default = "default_appearance")]
-    pub appearance: String,
-    #[serde(default = "default_theme_color")]
-    pub theme_color: String,
-    /// Playback quality: `low`, `high`, `lossless` or `hires`.
-    #[serde(default = "default_quality")]
-    pub music_quality: String,
-    /// Quality used when downloading songs for offline playback.
-    #[serde(default = "default_quality")]
-    pub download_quality: String,
-    #[serde(default = "default_lyric_font_size")]
-    pub lyric_font_size: u32,
-    #[serde(default)]
-    pub sub_title_default: bool,
-    #[serde(default)]
-    pub enable_reversed_mode: bool,
-    #[serde(default)]
-    pub nyancat_style: bool,
-    #[serde(default = "default_lyrics_background")]
-    pub lyrics_background: String,
-    #[serde(default)]
-    pub show_lyrics_time: bool,
-    /// Explore categories (page paths) that are switched on; empty means
-    /// the default selection.
-    #[serde(default)]
-    pub enabled_playlist_categories: Vec<String>,
-    #[serde(default = "default_volume")]
-    pub volume: f64,
-    /// Client-side download cache (audio + metadata + lyrics in IndexedDB).
-    #[serde(default = "default_true")]
-    pub cache_enabled: bool,
-}
-
-fn default_lang() -> String {
-    "zh-CN".to_string()
-}
-fn default_appearance() -> String {
-    "auto".to_string()
-}
-fn default_theme_color() -> String {
-    "default".to_string()
-}
-fn default_quality() -> String {
-    "high".to_string()
-}
-fn default_lyric_font_size() -> u32 {
-    28
-}
-fn default_true() -> bool {
-    true
-}
-fn default_lyrics_background() -> String {
-    "on".to_string()
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            lang: default_lang(),
-            appearance: default_appearance(),
-            theme_color: default_theme_color(),
-            music_quality: default_quality(),
-            download_quality: default_quality(),
-            lyric_font_size: default_lyric_font_size(),
-            sub_title_default: false,
-            enable_reversed_mode: false,
-            nyancat_style: false,
-            lyrics_background: default_lyrics_background(),
-            show_lyrics_time: false,
-            enabled_playlist_categories: Vec::new(),
-            volume: default_volume(),
-            cache_enabled: true,
-        }
-    }
-}
 
 /// One entry of the explore page's category list: an editorial page.
 #[derive(Clone, PartialEq, Debug)]
@@ -268,73 +50,49 @@ pub fn category_enabled_by_default(category: &PlaylistCategory) -> bool {
         )
 }
 
-impl Settings {
-    /// Load settings; anything missing falls back to its default.
-    pub fn load() -> Self {
-        let mut settings = util::storage_get("settings")
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|value| serde_json::from_value::<Settings>(value).ok())
-            .unwrap_or_default();
-        settings.music_quality = util::normalize_quality(&settings.music_quality).to_string();
-        settings.download_quality = util::normalize_quality(&settings.download_quality).to_string();
-        if !matches!(settings.lyrics_background.as_str(), "on" | "off") {
-            settings.lyrics_background = default_lyrics_background();
-        }
-        settings.apply_theme();
-        settings.save();
-        settings
-    }
-
-    pub fn save(&self) {
-        if let Ok(raw) = serde_json::to_string(self) {
-            util::storage_set("settings", &raw);
+fn resolved_appearance(settings: &Settings) -> &'static str {
+    match settings.appearance.as_str() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => {
+            let prefers_dark = web_sys::window()
+                .and_then(|w| w.match_media(DARK_MEDIA_QUERY).ok().flatten())
+                .map(|m| m.matches())
+                .unwrap_or(false);
+            if prefers_dark { "dark" } else { "light" }
         }
     }
+}
 
-    pub fn resolved_appearance(&self) -> &'static str {
-        match self.appearance.as_str() {
-            "light" => "light",
-            "dark" => "dark",
-            _ => {
-                let prefers_dark = web_sys::window()
-                    .and_then(|w| w.match_media(DARK_MEDIA_QUERY).ok().flatten())
-                    .map(|m| m.matches())
-                    .unwrap_or(false);
-                if prefers_dark { "dark" } else { "light" }
-            }
+pub fn apply_theme(settings: &Settings) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let dark = resolved_appearance(settings) == "dark";
+    if let Some(body) = document.body() {
+        let _ = body.set_attribute("data-theme", if dark { "dark" } else { "light" });
+        if let Some(root) = document.document_element() {
+            let _ = root.set_attribute("data-theme", if dark { "dark" } else { "light" });
         }
+        let (primary, primary_bg, primary_bg_t, primary_gradient) =
+            theme_preset(&settings.theme_color, dark);
+        let style = body.style();
+        let _ = style.set_property("--color-primary", primary);
+        let _ = style.set_property("--color-primary-bg", primary_bg);
+        let _ = style.set_property("--color-primary-bg-for-transparent", primary_bg_t);
+        let _ = style.set_property("--color-primary-gradient", primary_gradient);
+        // Theme colors used by CSS variable presets.
+        let _ = style.set_property("-webkit-tap-highlight-color", "transparent");
     }
-
-    pub fn apply_theme(&self) {
-        let Some(window) = web_sys::window() else {
-            return;
-        };
-        let Some(document) = window.document() else {
-            return;
-        };
-        let dark = self.resolved_appearance() == "dark";
-        if let Some(body) = document.body() {
-            let _ = body.set_attribute("data-theme", if dark { "dark" } else { "light" });
-            if let Some(root) = document.document_element() {
-                let _ = root.set_attribute("data-theme", if dark { "dark" } else { "light" });
-            }
-            let (primary, primary_bg, primary_bg_t, primary_gradient) =
-                theme_preset(&self.theme_color, dark);
-            let style = body.style();
-            let _ = style.set_property("--color-primary", primary);
-            let _ = style.set_property("--color-primary-bg", primary_bg);
-            let _ = style.set_property("--color-primary-bg-for-transparent", primary_bg_t);
-            let _ = style.set_property("--color-primary-gradient", primary_gradient);
-            // Theme colors used by CSS variable presets.
-            let _ = style.set_property("-webkit-tap-highlight-color", "transparent");
-        }
-        if let Some(meta) = document
-            .query_selector("meta[name=theme-color]")
-            .ok()
-            .flatten()
-        {
-            let _ = meta.set_attribute("content", if dark { "#222" } else { "#fff" });
-        }
+    if let Some(meta) = document
+        .query_selector("meta[name=theme-color]")
+        .ok()
+        .flatten()
+    {
+        let _ = meta.set_attribute("content", if dark { "#222" } else { "#fff" });
     }
 }
 
@@ -494,17 +252,14 @@ pub struct AppCtx {
 static TOAST_SEQ: AtomicU64 = AtomicU64::new(1);
 
 impl AppCtx {
-    pub fn new() -> Self {
-        let settings = Settings::load();
-        let mut player_ui = PlayerUi::default();
-        player_ui.volume = settings.volume;
+    pub fn new(state: shared::preferences::ClientState) -> Self {
         Self {
             user: RwSignal::new(None),
             account: RwSignal::new(None),
             account_ready: RwSignal::new(false),
             session_epoch: RwSignal::new(0),
-            player: RwSignal::new(player_ui),
-            settings: RwSignal::new(settings),
+            player: RwSignal::new(state.player),
+            settings: RwSignal::new(state.settings),
             toasts: RwSignal::new(Vec::new()),
             lyrics: RwSignal::new(LyricState::default()),
             liked: RwSignal::new(LikedState::default()),
@@ -764,7 +519,6 @@ impl AppCtx {
         }
         self.settings.update(|settings| {
             settings.enabled_playlist_categories = enabled;
-            settings.save();
         });
     }
 

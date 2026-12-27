@@ -219,8 +219,17 @@ pub fn DownloadsPage() -> impl IntoView {
         _ => ViewMode::Albums,
     });
     let group_key = Memo::new(move |_| params.get().get("group"));
-    let sort_key = RwSignal::new(SortKey::Date);
-    let ascending = RwSignal::new(false);
+    // Changing views must not erase a saved sort key that only applies to songs.
+    let sort = Memo::new(move |_| {
+        let keys = mode.get().sort_keys();
+        ctx.settings.with(|s| {
+            if keys.contains(&s.download_sort) {
+                (s.download_sort, s.download_ascending)
+            } else {
+                (SortKey::Date, false)
+            }
+        })
+    });
     let query = RwSignal::new(String::new());
     let search_focus = RwSignal::new(false);
     let selecting = RwSignal::new(false);
@@ -231,14 +240,10 @@ pub fn DownloadsPage() -> impl IntoView {
     };
 
     Effect::new(move |_| {
-        let current = mode.get();
+        mode.track();
         group_key.get();
         selecting.set(false);
         selected.write().clear();
-        if !current.sort_keys().contains(&sort_key.get_untracked()) {
-            sort_key.set(SortKey::Date);
-            ascending.set(false);
-        }
         if let Some(main) = document().get_element_by_id("main") {
             main.set_scroll_top(0);
         }
@@ -277,13 +282,8 @@ pub fn DownloadsPage() -> impl IntoView {
     });
     let cards = Memo::new(move |_| {
         groups.with(|list| {
-            catalog::filter_groups(
-                list,
-                mode.get(),
-                &query.get(),
-                sort_key.get(),
-                ascending.get(),
-            )
+            let (key, ascending) = sort.get();
+            catalog::filter_groups(list, mode.get(), &query.get(), key, ascending)
         })
     });
     // A card always acts on its full set of downloads, even when a song
@@ -293,7 +293,8 @@ pub fn DownloadsPage() -> impl IntoView {
             group.songs
         } else if mode.get() == ViewMode::Songs {
             items.with(|list| {
-                catalog::filter_songs(list, &query.get(), sort_key.get(), ascending.get())
+                let (key, ascending) = sort.get();
+                catalog::filter_songs(list, &query.get(), key, ascending)
             })
         } else {
             cards.with(|list| catalog::unique_songs(list))
@@ -321,10 +322,12 @@ pub fn DownloadsPage() -> impl IntoView {
             .get_untracked()
             .sort_keys()
             .iter()
-            .find(|k| k.label() == value)
+            .find(|&&k| catalog::sort_label(k) == value)
         {
-            sort_key.set(key);
-            ascending.set(!matches!(key, SortKey::Date | SortKey::Size));
+            ctx.settings.update(|s| {
+                s.download_sort = key;
+                s.download_ascending = !matches!(key, SortKey::Date | SortKey::Size);
+            });
         }
     };
     let toggle_selecting = move |_| {
@@ -474,15 +477,21 @@ pub fn DownloadsPage() -> impl IntoView {
                         <select aria-label="排序方式" on:change=change_sort>
                             {move || mode.get().sort_keys().iter().copied().map(|key| {
                                 view! {
-                                    <option value=key.label() prop:selected=move || sort_key.get() == key>
-                                        {key.label()}
+                                    <option value=catalog::sort_label(key) prop:selected=move || sort.get().0 == key>
+                                        {catalog::sort_label(key)}
                                     </option>
                                 }
                             }).collect_view()}
                         </select>
-                        <button title=move || if ascending.get() { "切换为降序" } else { "切换为升序" }
-                            on:click=move |_| ascending.update(|a| *a = !*a)>
-                            {move || if ascending.get() { "↑" } else { "↓" }}
+                        <button title=move || if sort.get().1 { "切换为降序" } else { "切换为升序" }
+                            on:click=move |_| {
+                                let (key, ascending) = sort.get_untracked();
+                                ctx.settings.update(|s| {
+                                    s.download_sort = key;
+                                    s.download_ascending = !ascending;
+                                });
+                            }>
+                            {move || if sort.get().1 { "↑" } else { "↓" }}
                         </button>
                     </div>
                     <div class="search-box">

@@ -4,6 +4,8 @@
 //! fallbacks are mapped onto the same shapes first) into these models, so the
 //! frontend only ever sees one set of structs.
 
+pub mod preferences;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// TIDAL occasionally sends integer counts as floats or strings; accept all

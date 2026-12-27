@@ -1,11 +1,7 @@
-//! LocalStorage helpers and time/LRC utilities.
+//! Artwork and time/LRC utilities.
 
-use serde_json::Value;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-
-/// Every localStorage key of the app starts with this prefix.
-const STORAGE_PREFIX: &str = "nypm4tidal.";
 
 pub fn cover_error(event: web_sys::ErrorEvent) {
     retry_artwork(event.into(), shared::DEFAULT_COVER);
@@ -46,26 +42,6 @@ pub fn sync_cover_shadow(event: web_sys::Event) {
             .style()
             .set_property("background-image", &format!("url('{url}')"));
     }
-}
-
-pub fn storage_get(key: &str) -> Option<String> {
-    web_sys::window()?
-        .local_storage()
-        .ok()??
-        .get_item(&format!("{STORAGE_PREFIX}{key}"))
-        .ok()?
-}
-
-pub fn storage_set(key: &str, value: &str) {
-    if let Some(window) = web_sys::window() {
-        if let Ok(Some(storage)) = window.local_storage() {
-            let _ = storage.set_item(&format!("{STORAGE_PREFIX}{key}"), value);
-        }
-    }
-}
-
-pub fn storage_set_json(key: &str, value: &Value) {
-    storage_set(key, &value.to_string());
 }
 
 /// A parsed LRC line with its raw timestamp key for alignment.
@@ -151,16 +127,6 @@ pub fn parse_lrc_lines(input: &str) -> Vec<LyricLine> {
         }
     }
     lines
-}
-
-/// A stored quality setting, falling back to `high`.
-pub fn normalize_quality(quality: &str) -> &'static str {
-    match quality {
-        "low" => "low",
-        "lossless" => "lossless",
-        "hires" => "hires",
-        _ => "high",
-    }
 }
 
 fn date_from_ms(ms: i64) -> Option<js_sys::Date> {

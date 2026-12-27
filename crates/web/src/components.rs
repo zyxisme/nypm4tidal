@@ -1285,7 +1285,9 @@ pub fn PlayerBar() -> impl IntoView {
     let navigate = use_navigate();
     let visible = move || {
         let p = pathname.get();
-        ctx.player.get().enabled && !p.starts_with("/login") && !p.starts_with("/mv")
+        ctx.player.with(|p| p.current.is_some())
+            && !p.starts_with("/login")
+            && !p.starts_with("/mv")
     };
     let body_ctx = ctx.clone();
     let nav_sv = StoredValue::new(navigate.clone());
@@ -1345,7 +1347,7 @@ pub fn PlayerBar() -> impl IntoView {
                 };
                 let duration = if duration > 0.0 { duration } else { 1.0 };
                 let progress = (s.time / duration).clamp(0.0, 1.0) * 100.0;
-                let volume_pct = (s.volume * 100.0).clamp(0.0, 100.0);
+                let volume_pct = (settings.volume * 100.0).clamp(0.0, 100.0);
                 let album_id = track.album_id();
                 let has_list = !s.is_personal_fm && !s.playlist_source.path.is_empty();
                 let source_path = s.playlist_source.path.clone();
@@ -1389,9 +1391,9 @@ pub fn PlayerBar() -> impl IntoView {
                 };
 
                 let progress_slider_class = if nyancat { "range-slider nyancat" } else { "range-slider" };
-                let volume_icon = if s.volume == 0.0 {
+                let volume_icon = if settings.volume == 0.0 {
                     "volume-mute"
-                } else if s.volume <= 0.5 {
+                } else if settings.volume <= 0.5 {
                     "volume-half"
                 } else {
                     "volume"
@@ -1586,7 +1588,7 @@ pub fn PlayerBar() -> impl IntoView {
                                                 min="0"
                                                 max="1"
                                                 step="0.01"
-                                                prop:value=format!("{:.2}", s.volume)
+                                                prop:value=format!("{:.2}", settings.volume)
                                                 style=format!("--percent:{volume_pct:.2}%")
                                                 on:input=on_volume.clone()
                                                 on:change=on_volume.clone()
@@ -1754,7 +1756,7 @@ pub fn ContextMenuHost() -> impl IntoView {
                 .unwrap_or(800.0) as i32;
             let menu_w = el.offset_width();
             let menu_h = el.offset_height();
-            let height_offset = if ctx_measure.player.get_untracked().enabled {
+            let height_offset = if ctx_measure.player.with_untracked(|p| p.current.is_some()) {
                 64
             } else {
                 0

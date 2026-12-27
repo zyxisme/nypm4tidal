@@ -42,7 +42,7 @@ pub fn LibraryPage() -> impl IntoView {
     let liked_details = RwSignal::new(Vec::<Track>::new());
     let picked_lyric = RwSignal::new(Vec::<String>::new());
     let current_tab = RwSignal::new("playlists".to_string());
-    let playlist_filter = RwSignal::new("all".to_string());
+    let playlist_filter = Memo::new(move |_| ctx.settings.with(|s| s.playlist_filter.clone()));
     let filter_menu = RwSignal::new(None::<(i32, i32)>);
     let play_menu = RwSignal::new(None::<(i32, i32)>);
 
@@ -366,16 +366,16 @@ pub fn LibraryPage() -> impl IntoView {
                             <div class="menu-backdrop" on:mousedown=move |_| filter_menu.set(None)>
                                 <div class="menu" style=format!("top:{top}px;left:{left}px;") on:mousedown=|ev| ev.stop_propagation()>
                                     <div class="item" on:click=move |_| {
-                                        playlist_filter.set("all".to_string());
+                                        ctx.settings.update(|s| s.playlist_filter = "all".into());
                                         filter_menu.set(None);
                                     }>"全部歌单"</div>
                                     <hr />
                                     <div class="item" on:click=move |_| {
-                                        playlist_filter.set("mine".to_string());
+                                        ctx.settings.update(|s| s.playlist_filter = "mine".into());
                                         filter_menu.set(None);
                                     }>"创建的歌单"</div>
                                     <div class="item" on:click=move |_| {
-                                        playlist_filter.set("liked".to_string());
+                                        ctx.settings.update(|s| s.playlist_filter = "liked".into());
                                         filter_menu.set(None);
                                     }>"收藏的歌单"</div>
                                 </div>
