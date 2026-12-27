@@ -382,6 +382,9 @@ nav .navigation-links a {
   flex-shrink: 0;
 }
 @media (max-width: 970px) {
+  nav {
+    padding: 0 24px;
+  }
   nav .navigation-links a {
     font-size: 16px;
     padding: 6px 8px;
@@ -463,6 +466,60 @@ nav .right-part .avatar:hover {
 [data-theme='dark'] .search-box .active input,
 [data-theme='dark'] .search-box .active .svg-icon {
   color: var(--color-text);
+}
+@media (max-width: 700px) {
+  nav {
+    padding: 0 12px;
+  }
+  nav .navigation-buttons {
+    display: none;
+  }
+  nav .navigation-links {
+    flex: 1 0 auto;
+    justify-content: flex-start;
+  }
+  nav .navigation-links a,
+  nav .navigation-links a:active {
+    font-size: 12px;
+    padding: 6px 2px;
+    margin: 0;
+    transition-property: color, background-color, transform;
+  }
+  nav .right-part {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  nav .right-part .avatar {
+    flex-shrink: 0;
+    margin-left: 6px;
+  }
+  /* On focus, let the field use the space left by the links and avatar. */
+  nav .search-box,
+  nav .search-box .container,
+  nav .search-box .input {
+    min-width: 0;
+  }
+  nav .search-box input {
+    font-size: 14px;
+    width: 100%;
+  }
+  nav .search-box .svg-icon {
+    flex-shrink: 0;
+  }
+  nav .search-box .container:not(.active) {
+    width: 32px;
+    justify-content: center;
+    cursor: text;
+  }
+  nav .search-box .container:not(.active) .svg-icon {
+    margin: 0;
+  }
+  nav .search-box .container:not(.active) .input,
+  nav .search-box .container:not(.active) input {
+    width: 0;
+    padding: 0;
+    overflow: hidden;
+  }
 }
 
 /* ---------- Overlay scrollbar (upstream Scrollbar.vue) ---------- */
@@ -1087,6 +1144,19 @@ nav .right-part .avatar:hover {
   height: 18px;
   margin-right: 6px;
 }
+@media (max-width: 768px) {
+  .fm .cover {
+    /* Leave space for all three controls even just above the single-column breakpoint. */
+    width: min(166px, calc(100% - 152px));
+    height: auto;
+    align-self: center;
+    flex-shrink: 0;
+    margin-right: 12px;
+  }
+  .fm .right-part .controls .card-name {
+    display: none;
+  }
+}
 
 /* ---------- MvRow ---------- */
 
@@ -1355,6 +1425,57 @@ nav .right-part .avatar:hover {
   .player .right-control-buttons .button-icon {
     margin: 2px;
     padding: 6px;
+  }
+}
+@media (max-width: 700px) {
+  .player .controls {
+    display: flex;
+    padding: 0 8px;
+  }
+  .player .controls > * {
+    min-width: 0;
+  }
+  .player .playing {
+    flex: 1;
+    min-width: 0;
+  }
+  .player .playing .container img {
+    width: 38px;
+    height: 38px;
+    margin-right: 6px;
+  }
+  .player .playing .container .track-info {
+    margin-left: 6px;
+    min-width: 0;
+  }
+  .player .playing .like-button,
+  .player .playing .download-button {
+    display: none;
+  }
+  .player .middle-control-buttons {
+    flex: 0 0 auto;
+  }
+  .player .middle-control-buttons .container {
+    padding: 0;
+  }
+  .player .middle-control-buttons .container .button-icon {
+    margin: 0 1px;
+    padding: 6px;
+  }
+  .player .right-control-buttons {
+    flex: 0 0 auto;
+  }
+  .player .right-control-buttons button[title='播放列表'],
+  .player .right-control-buttons button[title='循环播放'],
+  .player .right-control-buttons button[title='随机播放'],
+  .player .right-control-buttons button[title='单曲循环'] {
+    display: none;
+  }
+  .player .right-control-buttons .container .volume-control {
+    margin-left: 0;
+  }
+  .player .right-control-buttons .container .volume-control .volume-bar {
+    width: 30px;
   }
 }
 
@@ -1930,6 +2051,12 @@ nav .right-part .avatar:hover {
 .search-page .music-videos,
 .search-page .playlists {
   margin-top: 46px;
+}
+@media (max-width: 700px) {
+  .search-page .tracks .track-list > div {
+    /* TrackList supplies an inline column count for desktop. */
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)) !important;
+  }
 }
 .search-page .no-results {
   position: absolute;
@@ -3061,6 +3188,36 @@ nav .right-part .avatar:hover {
     display: none;
   }
 }
+@media (max-width: 700px) {
+  .home .for-you-row {
+    grid-template-columns: 1fr;
+  }
+  .downloads-page .downloads-toolbar,
+  .downloads-page .tabs-row {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .downloads-page .downloads-toolbar .buttons {
+    flex-wrap: wrap;
+  }
+  .downloads-page .tabs-row > * {
+    min-width: 0;
+  }
+  .downloads-page .tabs {
+    flex: 1 1 100%;
+    margin-right: 0;
+  }
+  .downloads-page .download-sort {
+    margin-left: auto;
+  }
+  .downloads-page .search-box {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .downloads-page .search-box .container {
+    width: 100%;
+  }
+}
 .settings-page {
   display: flex;
   justify-content: center;
@@ -3857,8 +4014,8 @@ nav .right-part .avatar:hover {
 }
 .lyrics-page .left-side .cover img {
   border-radius: 0.75em;
-  width: 54vh;
-  height: 54vh;
+  width: min(54vh, calc(100vw - 32px));
+  height: min(54vh, calc(100vw - 32px));
   user-select: none;
   object-fit: cover;
   border: none;
@@ -3866,8 +4023,8 @@ nav .right-part .avatar:hover {
 .lyrics-page .left-side .cover .shadow {
   position: absolute;
   top: 12px;
-  height: 54vh;
-  width: 54vh;
+  height: min(54vh, calc(100vw - 32px));
+  width: min(54vh, calc(100vw - 32px));
   filter: blur(16px) opacity(0.6);
   transform: scale(0.92, 0.96);
   z-index: -1;
@@ -4026,6 +4183,34 @@ nav .right-part .avatar:hover {
 @media screen and (min-width: 1200px) {
   .lyrics-page .right-side .lyrics-container {
     max-width: 600px;
+  }
+}
+
+@media (max-width: 700px) {
+  .playlist-info {
+    flex-direction: column;
+    align-items: center;
+  }
+  .playlist-info .info {
+    flex: 0 1 auto;
+    width: 100%;
+    margin-top: 24px;
+    margin-left: 0;
+  }
+  .playlist-info .info .title {
+    font-size: 24px;
+  }
+  .playlist-info .info .artist {
+    margin-top: 12px;
+  }
+  .playlist-info .info .buttons {
+    margin-top: 20px;
+  }
+}
+
+@media (max-width: 360px) {
+  .player .right-control-buttons .container .volume-control .volume-bar {
+    display: none;
   }
 }
 

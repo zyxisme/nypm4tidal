@@ -1,11 +1,19 @@
 use crate::api::{self, SearchKind};
-use crate::components::{CoverRow, Icon, MvRow, RowItem, TrackList};
+use crate::components::{CoverRow, ErrorView, Icon, MvRow, RowItem, TrackList};
 use crate::store::AppCtx;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_params_map, use_query_map};
 use shared::{Album, Artist, Playlist, Track, Video};
+
+enum SearchPageResult {
+    Tracks(Vec<Track>, bool, usize),
+    Albums(Vec<Album>, bool, usize),
+    Artists(Vec<Artist>, bool, usize),
+    Playlists(Vec<Playlist>, bool, usize),
+    MusicVideos(Vec<Video>, bool, usize),
+}
 
 #[component]
 pub fn SearchPage() -> impl IntoView {
@@ -104,6 +112,15 @@ pub fn SearchPage() -> impl IntoView {
             .map(|(v, _)| !v.is_empty())
             .unwrap_or(false);
         a || b || c || d || e
+    });
+    let search_error = Memo::new(move |_| {
+        artists
+            .get()
+            .and_then(|r| r.err())
+            .or_else(|| albums.get().and_then(|r| r.err()))
+            .or_else(|| tracks.get().and_then(|r| r.err()))
+            .or_else(|| playlists.get().and_then(|r| r.err()))
+            .or_else(|| mvs.get().and_then(|r| r.err()))
     });
 
     view! {
@@ -216,6 +233,11 @@ pub fn SearchPage() -> impl IntoView {
                         </div>
                     }.into_any();
                 }
+                if loaded {
+                    if let Some(error) = search_error.get() {
+                        return view! { <ErrorView message=format!("搜索失败：{error}") /> }.into_any();
+                    }
+                }
                 if loaded && !any_result.get() {
                     return view! {
                         <div class="no-results">
@@ -245,6 +267,7 @@ pub fn SearchTypePage() -> impl IntoView {
     let has_more = RwSignal::new(true);
     let loading = RwSignal::new(false);
     let seq = RwSignal::new(0u64);
+    let source_offset = RwSignal::new(0usize);
 
     let fetch_page = {
         let ctx = ctx.clone();
@@ -266,65 +289,86 @@ pub fn SearchTypePage() -> impl IntoView {
                 playlists.set(Vec::new());
                 mvs.set(Vec::new());
                 has_more.set(true);
+                source_offset.set(0);
             }
-            let offset = match kind {
-                SearchKind::Tracks => tracks.get_untracked().len(),
-                SearchKind::Albums => albums.get_untracked().len(),
-                SearchKind::Artists => artists.get_untracked().len(),
-                SearchKind::Playlists => playlists.get_untracked().len(),
-                SearchKind::MusicVideos => mvs.get_untracked().len(),
-            } as u32;
+            let offset = source_offset.get_untracked() as u32;
             let request_seq = seq.get_untracked() + 1;
             seq.set(request_seq);
             loading.set(true);
             let ctx2 = ctx.clone();
             spawn_local(async move {
                 let result = match kind {
-                    SearchKind::Tracks => {
-                        api::search_tracks(&kw, 30, offset)
-                            .await
-                            .map(|(list, more)| {
-                                tracks.update(|all| all.extend(list));
-                                more
-                            })
-                    }
-                    SearchKind::Albums => {
-                        api::search_albums(&kw, 30, offset)
-                            .await
-                            .map(|(list, more)| {
-                                albums.update(|all| all.extend(list));
-                                more
-                            })
-                    }
-                    SearchKind::Artists => {
-                        api::search_artists(&kw, 30, offset)
-                            .await
-                            .map(|(list, more)| {
-                                artists.update(|all| all.extend(list));
-                                more
-                            })
-                    }
-                    SearchKind::Playlists => {
-                        api::search_playlists(&kw, 30, offset)
-                            .await
-                            .map(|(list, more)| {
-                                playlists.update(|all| all.extend(list));
-                                more
-                            })
-                    }
+                    SearchKind::Tracks => api::search(&kw, kind, 30, offset).await.map(|page| {
+                        SearchPageResult::Tracks(
+                            api::tracks(&page.items),
+                            page.has_more(),
+                            page.source_len(),
+                        )
+                    }),
+                    SearchKind::Albums => api::search(&kw, kind, 30, offset).await.map(|page| {
+                        SearchPageResult::Albums(
+                            api::albums(&page.items),
+                            page.has_more(),
+                            page.source_len(),
+                        )
+                    }),
+                    SearchKind::Artists => api::search(&kw, kind, 30, offset).await.map(|page| {
+                        SearchPageResult::Artists(
+                            api::artists(&page.items),
+                            page.has_more(),
+                            page.source_len(),
+                        )
+                    }),
+                    SearchKind::Playlists => api::search(&kw, kind, 30, offset).await.map(|page| {
+                        SearchPageResult::Playlists(
+                            api::playlists(&page.items),
+                            page.has_more(),
+                            page.source_len(),
+                        )
+                    }),
                     SearchKind::MusicVideos => {
-                        api::search_mvs(&kw, 30, offset).await.map(|(list, more)| {
-                            mvs.update(|all| all.extend(list));
-                            more
+                        api::search(&kw, kind, 30, offset).await.map(|page| {
+                            SearchPageResult::MusicVideos(
+                                api::videos(&page.items),
+                                page.has_more(),
+                                page.source_len(),
+                            )
                         })
                     }
                 };
-                if seq.get_untracked() != request_seq {
+                // Navigation can dispose the page while the request is in flight.
+                if seq.try_get_untracked() != Some(request_seq) {
                     return;
                 }
                 loading.set(false);
                 match result {
-                    Ok(more) => has_more.set(more),
+                    Ok(result) => match result {
+                        SearchPageResult::Tracks(list, more, used) => {
+                            source_offset.set(offset as usize + used);
+                            tracks.update(|all| all.extend(list));
+                            has_more.set(more);
+                        }
+                        SearchPageResult::Albums(list, more, used) => {
+                            source_offset.set(offset as usize + used);
+                            albums.update(|all| all.extend(list));
+                            has_more.set(more);
+                        }
+                        SearchPageResult::Artists(list, more, used) => {
+                            source_offset.set(offset as usize + used);
+                            artists.update(|all| all.extend(list));
+                            has_more.set(more);
+                        }
+                        SearchPageResult::Playlists(list, more, used) => {
+                            source_offset.set(offset as usize + used);
+                            playlists.update(|all| all.extend(list));
+                            has_more.set(more);
+                        }
+                        SearchPageResult::MusicVideos(list, more, used) => {
+                            source_offset.set(offset as usize + used);
+                            mvs.update(|all| all.extend(list));
+                            has_more.set(more);
+                        }
+                    },
                     Err(e) => ctx2.toast(format!("搜索失败：{e}")),
                 }
             });

@@ -1182,6 +1182,7 @@ pub fn Navbar() -> impl IntoView {
     let navigate = use_navigate();
     let focus = RwSignal::new(false);
     let keywords = RwSignal::new(String::new());
+    let input_ref = NodeRef::<leptos::html::Input>::new();
     let pathname = location.pathname;
     let user = ctx.user;
 
@@ -1190,7 +1191,7 @@ pub fn Navbar() -> impl IntoView {
         let navigate = navigate.clone();
         let pathname = location.pathname;
         move |ev: web_sys::KeyboardEvent| {
-            if ev.key() == "Enter" {
+            if ev.key() == "Enter" && !ev.is_composing() {
                 let kw = keywords.get_untracked();
                 if kw.trim().is_empty() {
                     return;
@@ -1250,10 +1251,19 @@ pub fn Navbar() -> impl IntoView {
             </div>
             <div class="right-part">
                 <div class="search-box">
-                    <div class="container" class:active=move || focus.get()>
+                    <div
+                        class="container"
+                        class:active=move || focus.get()
+                        on:click=move |_| {
+                            if let Some(input) = input_ref.get() {
+                                let _ = input.focus();
+                            }
+                        }
+                    >
                         <Icon name="search" />
                         <div class="input">
                             <input
+                                node_ref=input_ref
                                 type="search"
                                 placeholder=move || if focus.get() { "" } else { "搜索" }
                                 prop:value=keywords

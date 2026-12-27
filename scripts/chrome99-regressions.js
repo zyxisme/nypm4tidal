@@ -125,6 +125,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   }
 
   await checkArtwork({ send, evaluate, goto, expect, wait });
+  await checkSearch({ send, evaluate, goto, wait, sleep, expect });
 
   await goto('/daily?case=empty', 700);
   await wait("window.release && !!document.querySelector('.daily-page .page-loading')", 'daily loading indicator');
@@ -138,6 +139,20 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
 
   await goto('/?case=missing', 700);
   await wait("mixItems === 2 && !!document.querySelector('.fm .cover')", 'FM skips a missing Mix and uses the next one');
+  for (const width of [768, 701, 700, 375, 320]) {
+    await viewport(send, width);
+    expect(await evaluate(`(() => {
+      const card = document.querySelector('.fm');
+      card.scrollIntoView({ block: 'center' });
+      const bounds = card.getBoundingClientRect(), buttons = card.querySelectorAll('button');
+      return buttons.length === 3 && [...buttons].every(button => {
+        const b = button.getBoundingClientRect();
+        return b.left >= bounds.left && b.right <= bounds.right && b.bottom <= bounds.bottom &&
+          button.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+      });
+    })()`), 'FM controls fit and remain clickable at ' + width);
+  }
+  await send('Emulation.clearDeviceMetricsOverride');
   await goto('/library', 700);
   await wait("document.querySelectorAll('.library-page .cover-row .item').length === 2", 'library includes both playlist pages');
   for (const [tab, kind, selector] of [[1, 'album', '.cover-row .item'], [2, 'artist', '.cover-row .item'], [3, 'video', '.mv-row .mv']]) {
@@ -188,6 +203,35 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate(row + ".dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))");
   await wait("savedPlayer?.index === 1", 'double click selects the second occurrence');
   await wait("document.querySelector('.player .play use')?.getAttribute('href')?.includes('pause')", 'browser plays local silent audio');
+  for (const width of [768, 600, 375, 320]) {
+    await viewport(send, width);
+    const fit = await evaluate(`(() => {
+      const main = document.querySelector('main');
+      const controls = document.querySelectorAll('nav a, nav button, nav input, nav img, .player img, .player button, .player .volume-slider');
+      const bad = [...controls].map(el => {
+        const r = el.getBoundingClientRect();
+        return { label: el.title || el.getAttribute('href') || el.className || el.tagName, x: Math.round(r.x),
+          y: Math.round(r.y), right: Math.round(r.right), bottom: Math.round(r.bottom), width: Math.round(r.width),
+          clickable: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)),
+          top: document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.className || '' };
+      }).filter(e => e.width > 0 && (e.x < 0 || e.right > innerWidth || !e.clickable));
+      return { ok: main.scrollWidth === main.clientWidth && document.querySelector('.player .track-info').offsetWidth > 0 && bad.length === 0, bad };
+    })()`);
+    if (!fit.ok) console.log('layout failure ' + width, JSON.stringify(await evaluate(`(() => ({
+      bad: ${JSON.stringify(fit.bad)},
+      nav: [...document.querySelectorAll('nav > *')].map(e => {
+        const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+        return { class: e.className, x: Math.round(r.x), width: Math.round(r.width), right: Math.round(r.right),
+          flex: s.flex, overflow: s.overflow };
+      }),
+      links: [...document.querySelectorAll('nav a')].map(e => {
+        const r = e.getBoundingClientRect();
+        return { href: e.getAttribute('href'), x: Math.round(r.x), width: Math.round(r.width) };
+      })
+    }))()`)));
+    expect(fit.ok, 'navigation, playlist and player controls fit and remain clickable at ' + width);
+  }
+  await send('Emulation.clearDeviceMetricsOverride');
   await evaluate("document.querySelector('.player .lyrics-button').click()");
   const first = "document.querySelector('.lyrics-page:not(.lyrics-hidden) #lyric-line-0')";
   await wait(first + "?.textContent.includes('時計')", 'open lyrics from player');
@@ -198,6 +242,12 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   expect(await evaluate("[...document.querySelectorAll('.lyric-toolbar > *')].length === 4 && [...document.querySelectorAll('.lyric-toolbar > *')].every(el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + 10, r.y + 10)); })"), 'lyrics controls remain clickable when album art is hidden');
   await evaluate("document.querySelector('.lyrics-page .toggle-lyrics')?.click()");
   await wait("document.querySelector('.lyrics-page .right-side').offsetWidth === 0 && document.querySelector('.lyrics-page .left-side').offsetWidth > 0", 'hide lyrics to show cover and controls', 1500);
+  await viewport(send, 320);
+  expect(await evaluate(`[...document.querySelectorAll('.lyrics-page .left-side img, .lyrics-page .left-side button')].every(el => {
+    const r = el.getBoundingClientRect();
+    return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  })`), 'cover mode keeps artwork and controls on screen in portrait');
+  await viewport(send, 768);
   await evaluate("document.querySelector('.lyrics-page .toggle-lyrics').click()");
   await wait("document.querySelector('.lyrics-page .right-side').offsetWidth > 0 && lyricRequests === 1", 'restore lyrics without losing data or fetching twice');
   await send('Emulation.clearDeviceMetricsOverride');
@@ -251,6 +301,74 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate("document.querySelector('.player .lyrics-button').click()");
   await wait("savedPlayer.current?.id === 7 && document.querySelector('#lyric-line-0')?.textContent.includes('时钟')", 'saved downloads retain extra lyrics after going offline');
 };
+
+async function viewport(send, width) {
+  await send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });
+}
+
+async function checkSearch({ send, evaluate, goto, wait, sleep, expect }) {
+  await goto('/settings', 600);
+  await wait("!!document.querySelector('.settings-page select')", 'settings ready for keyboard input');
+  expect(await evaluate(`['.settings-page select', 'nav button'].every(selector =>
+    document.querySelector(selector).dispatchEvent(new KeyboardEvent('keydown',
+      { code: 'Space', key: ' ', bubbles: true, cancelable: true })))`), 'Space belongs to focused buttons and selects');
+  await viewport(send, 320);
+  const point = await evaluate(`(() => {
+    const r = document.querySelector('nav .search-box .container').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await send('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 });
+  }
+  await send('Input.insertText', { text: '测试 & 1' });
+  expect(await evaluate(`(() => {
+    const input = document.querySelector('nav input');
+    return document.activeElement === input && input.value === '测试 & 1' &&
+      input.clientWidth >= 80 && input.scrollWidth <= input.clientWidth + 1 &&
+      [...document.querySelectorAll('nav a, nav input, nav .avatar')].every(el => {
+        const r = el.getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1 &&
+          el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      });
+  })()`), 'tapping search at 320px reveals the query and keeps navigation accessible');
+  const enter = composing => evaluate(`document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: ${composing} }))`);
+  await enter(true);
+  await sleep(150);
+  expect(await evaluate("location.pathname === '/settings'"), 'IME confirmation does not submit a search');
+  await enter(false);
+  await wait("document.querySelector('.search-page .track')?.textContent.includes('Test 7')", 'confirmed search renders tracks');
+  expect(await evaluate(`(() => {
+    const main = document.querySelector('main'), titles = main.querySelectorAll('.track .title');
+    return main.scrollWidth === main.clientWidth && titles.length === 4 &&
+      [...titles].every(title => title.clientWidth > 0 && title.clientHeight > 0 &&
+        title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1);
+  })()`), 'short search result titles are readable at 320px without horizontal scrolling');
+  await send('Emulation.clearDeviceMetricsOverride');
+  await goto('/search/error', 600);
+  expect(await evaluate("document.querySelector('.search-page .error-box')?.textContent.includes('test-error')"), 'failed searches are distinct from empty results');
+  await goto('/search/slow/tracks', 600);
+  await wait('!!window.searchPending', 'first search is pending');
+  await evaluate(`history.pushState(null, '', '/search/new/tracks'); dispatchEvent(new PopStateEvent('popstate'))`);
+  await wait("document.querySelector('.search-type-page .track')?.textContent.includes('Test 9')", 'new query rendered before the first returned');
+  await evaluate('release()');
+  await sleep(250);
+  const titles = "Array.from(document.querySelectorAll('.search-type-page .track .title'), el => el.textContent.trim()).join()";
+  expect(await evaluate(titles + " === 'Test 9'"), 'late search response cannot append stale tracks');
+  await evaluate("document.querySelector('.search-type-page .load-more button').click()");
+  await sleep(250);
+  expect(await evaluate(titles + " === 'Test 9,Test 10' && !document.querySelector('.load-more button')"),
+    'search pagination counts missing source items and stops at the last page');
+
+  await goto('/search/slow/tracks', 600);
+  await wait('!!window.searchPending', 'search pending before leaving the results page');
+  await evaluate("document.querySelector('nav a[href=\"/\"]').click()");
+  await wait("!!document.querySelector('.home')", 'left search while its request was pending');
+  await evaluate('release()');
+  await sleep(250);
+  expect(await evaluate("!!document.querySelector('.home') && !document.querySelector('.toast')"),
+    'a late search response leaves the new page undisturbed');
+}
 
 // Reuse the silent file saved by the download test, in this temporary profile only.
 async function seedDownloads() {
@@ -316,14 +434,16 @@ async function checkDownloads({ send, evaluate, wait, expect }) {
   })()`);
   expect(await evaluate(cards + "[0].textContent.includes('3 / 6 首')"), 'partial album reports its downloaded count');
   await wait(cards + "[0].querySelector('img').naturalWidth === 64", 'album cover loads from the local database');
-  await send('Emulation.setDeviceMetricsOverride', { width: 768, height: 720, deviceScaleFactor: 1, mobile: false });
-  expect(await evaluate(`(() => {
-    const page = ${page}, bounds = page.getBoundingClientRect();
-    return [...page.querySelectorAll('.tabs-row > *, .open-group')].every(e => {
-      const r = e.getBoundingClientRect();
-      return r.right <= bounds.right + 1 && r.left >= bounds.left - 1 && e.scrollWidth <= e.clientWidth + 1;
-    });
-  })()`), 'download controls and covers fit a narrow window');
+  for (const width of [768, 375, 320]) {
+    await viewport(send, width);
+    expect(await evaluate(`(() => {
+      const page = ${page}, bounds = page.getBoundingClientRect();
+      return [...page.querySelectorAll('.tabs-row > *, .open-group')].every(e => {
+        const r = e.getBoundingClientRect();
+        return r.right <= bounds.right + 1 && r.left >= bounds.left - 1 && e.scrollWidth <= e.clientWidth + 1;
+      });
+    })()`), 'download controls and covers fit at ' + width);
+  }
   await send('Emulation.clearDeviceMetricsOverride');
   await click('.download-sort button');
   await wait(cards + "[0].textContent.includes('Archive')", 'reversing album order puts the oldest first');
@@ -514,6 +634,23 @@ function installFixtures() {
         window.likeChange = await input.text();
         return result(null);
       case '/api/explore/links': return result([]);
+      case '/api/search': {
+        const keywords = url.searchParams.get('keywords');
+        const limit = Number(url.searchParams.get('limit'));
+        if (keywords === 'error') return result({ message: 'test-error' }, 503);
+        if (kind !== 'track') return page([], limit, 0, 0);
+        if (keywords === 'slow') {
+          window.searchPending = true;
+          await pending;
+          return page([{ track: track(8) }], limit, 1, 1);
+        }
+        if (keywords === 'new') {
+          if (!offset) return page([{ track: track(9) }], limit, 31, 30);
+          return page([{ track: track(offset === 30 ? 10 : 9) }], limit, 31, 1);
+        }
+        if (keywords === '测试 & 1') return page([7, 8, 9, 10].map(id => ({ track: track(id) })), limit, 4, 4);
+        return page([], limit, 0, 0);
+      }
       case '/api/page': {
         if (test !== 'artwork') return result({ modules: [], title: 'Home' });
         const artist = { id: 1, name: 'One', picture: 'test/artist' };

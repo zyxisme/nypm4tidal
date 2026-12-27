@@ -94,7 +94,12 @@ fn app(state: Result<shared::preferences::ClientState, String>) -> impl IntoView
                     if let Some(target) = ev.target() {
                         if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
                             let tag = el.tag_name();
-                            if tag == "INPUT" || tag == "TEXTAREA" || el.is_content_editable() {
+                            if tag == "INPUT"
+                                || tag == "TEXTAREA"
+                                || tag == "SELECT"
+                                || tag == "BUTTON"
+                                || el.is_content_editable()
+                            {
                                 return;
                             }
                         }
