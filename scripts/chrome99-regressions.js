@@ -215,6 +215,8 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   const rows = "document.querySelectorAll('.page-playlist .track.playlist')";
   const more = "document.querySelector('.load-more button')";
   await wait(rows + '.length === 1 && !!' + more, 'mixed first page rendered');
+  expect(await evaluate(rows + "[0].querySelector('.quality-badge')?.textContent === 'Hi-Res Lossless'"),
+    'catalog tier is shown without inventing bit depth or sample rate');
   await evaluate(more + '.click()');
   await wait("offsets.playlist.join(',') === '100' && !" + more + '?.disabled && !!' + more, 'video-only page keeps load more');
   await evaluate(more + '.click()');
@@ -233,6 +235,8 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate(row + ".dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))");
   await wait("savedPlayer?.index === 1", 'double click selects the second occurrence');
   await wait("document.querySelector('.player .play use')?.getAttribute('href')?.includes('pause')", 'browser plays local silent audio');
+  const actualQuality = "document.querySelector('.player .quality-badge')?.textContent === 'Lossless · 8 bit · 8 kHz'";
+  await wait(actualQuality, 'player shows the resolved stream rather than the catalog tier');
   for (const width of [768, 600, 375, 320]) {
     await viewport(send, width);
     const fit = await evaluate(`(() => {
@@ -319,9 +323,49 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await wait("!!document.querySelector('.lyrics-page.lyrics-hidden')", 'close lyrics');
   await evaluate("document.querySelector('.player [title=\"随机播放\"]').click()");
   await wait("savedPlayer.shuffled_list.slice().sort().join(',') === '7,7,9'", 'shuffle preserves repeats');
-  await context();
+  // Interrupt an actual download after the audio arrives, then abort another
+  // transaction after its first successful request. Neither may leave a song.
+  const download = async () => {
+    await context();
+    await evaluate(action('下载') + '.click()');
+  };
+  const stores = '(' + downloadState.toString() + ')()';
+  await evaluate('window.holdDownloadLyrics = true');
+  await download();
+  await wait('!!window.releaseDownloadLyrics', 'downloading side resources');
+  await evaluate("document.querySelector('nav a[href=\"/downloads\"]').click()");
+  await wait("!!document.querySelector('[title=取消下载]')", 'download is cancellable');
+  await evaluate("document.querySelector('[title=取消下载]').click(); releaseDownloadLyrics()");
+  await wait("!document.querySelector('.download-task-row') && " + stores + ".then(s => s === '0,0,0')",
+    'cancelled download leaves no task or file');
+  await goto('/playlist/one-list', 700);
+  await wait(rows + '.length === 1', 'playlist ready to retry interrupted download');
+  await evaluate(`(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function(...args) {
+      const request = put.apply(this, args);
+      if (this.name === 'audio') {
+        IDBObjectStore.prototype.put = put;
+        request.addEventListener('success', () => { this.transaction.abort(); window.didAbort = true; });
+      }
+      return request;
+    };
+  })()`);
+  await evaluate(rows + "[0].dispatchEvent(new MouseEvent('contextmenu', {bubbles:true}))");
+  await wait('!!' + action('下载'), 'download action available after cancel');
   await evaluate(action('下载') + '.click()');
-  await wait("!!document.querySelector('.player [title^=\"已下载\"]')", 'local test audio saved in IndexedDB');
+  await wait("window.didAbort && " + stores + ".then(s => s === '0,0,1')", 'aborted commit is retryable, with no orphan metadata');
+  await goto('/downloads?view=songs&case=stream-first', 700);
+  await wait("!!document.querySelector('.download-task-row.failed [title=重试]')", 'failed task survives reload');
+  await evaluate("document.querySelector('[title=重试]').click()");
+  await wait("document.querySelector('.track.downloads .download-meta')?.textContent.includes('Lossless · 8 bit · 8 kHz')",
+    'retried download commits and shows stored resolution');
+  await evaluate("document.querySelector('.track.downloads').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))");
+  await wait('!!' + action('播放'), 'download context action available with an empty queue');
+  await evaluate(action('播放') + '.click()');
+  await wait(actualQuality + " && +document.querySelector('.player .progress-bar input')?.value > 0",
+    'right-click plays local quality and advances');
+  expect(await evaluate('playbackRequests === 1'), 'only the retry requested playback, not the local selection');
   await evaluate('(' + seedDownloads.toString() + ')()');
   await wait("navigator.serviceWorker.controller && caches.match('/').then(Boolean)", 'offline app shell ready');
   await goto('/downloads?case=stream-first', 700);
@@ -439,6 +483,22 @@ async function checkSearch({ send, evaluate, goto, wait, sleep, expect }) {
   await sleep(250);
   expect(await evaluate("!!document.querySelector('.home') && !document.querySelector('.toast')"),
     'a late search response leaves the new page undisturbed');
+}
+
+async function downloadState() {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open('nypm4tidal');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const names = ['audio', 'meta', 'tasks'];
+  const tx = db.transaction(names);
+  const counts = names.map(name => tx.objectStore(name).count());
+  db.close();
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve(counts.map(req => req.result).join());
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 // Reuse the silent file saved by the download test, in this temporary profile only.
@@ -677,7 +737,7 @@ function installFixtures() {
   window.settingsWrites = 0;
   const result = (data, status = 200) => new Response(JSON.stringify(data), { status });
   const user = { id: 8, nickname: 'Test' };
-  const track = (id, index) => ({ id, index, title: 'Test ' + id, duration: 10, streamReady: true, allowStreaming: true });
+  const track = (id, index) => ({ id, index, title: 'Test ' + id, duration: 10, audioQuality: 'HI_RES_LOSSLESS', streamReady: true, allowStreaming: true });
   const playlist = (id, title) => ({ id, title, creator: user, public: true });
   window.offsets = { album: [], artist: [], video: [], playlist: [] };
   window.mixRequests = window.mixItems = window.playbackRequests = 0;
@@ -796,6 +856,7 @@ function installFixtures() {
       case '/api/track': return result(track(7));
       case '/api/lyric':
         window.lyricRequests++;
+        if (window.holdDownloadLyrics) await new Promise(resolve => { window.releaseDownloadLyrics = resolve; });
         if (test === 'offline') return result({}, 503);
         if (url.searchParams.get('source') === 'qq') {
           await new Promise(resolve => { window.releaseLyrics = resolve; });
@@ -816,7 +877,7 @@ function installFixtures() {
         const bytes = new Uint8Array(80044).fill(128);
         bytes.set([82,73,70,70,164,56,1,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,
           64,31,0,0,64,31,0,0,1,0,8,0,100,97,116,97,128,56,1,0]);
-        return result({ kind: 'file', audioQuality: 'LOW', mime: 'audio/wav', codecs: '',
+        return result({ kind: 'file', audioQuality: 'LOSSLESS', bitDepth: 8, sampleRate: 8000, mime: 'audio/wav', codecs: '',
           url: URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' })) });
       }
       default: return result({}, 404);

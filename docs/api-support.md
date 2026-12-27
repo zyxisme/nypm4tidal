@@ -2,6 +2,8 @@
 
 下表路径相对于 `/api`。未标注方法的请求为 GET；POST 使用 `application/x-www-form-urlencoded` 和请求头 `x-nypm4tidal: 1`。此标记不是访问凭据，部署者仍需保护整个站点。普通成功响应直接返回 JSON 模型；业务错误使用对应 HTTP 状态和 `{"code":"…","message":"…"}`。未知路径返回 404，需要登录而没有相应授权时返回 401。重定向、媒体和 HLS 不使用 JSON 包装。
 
+登录、待授权记录或退出状态写入失败时，接口返回 HTTP 500（`session_storage_error`）。退出时内存状态仍会清除，但重启可能恢复旧记录；请检查数据目录的可写性和服务端日志。
+
 ## 服务与授权
 
 | 路径 | 参数与用途 |
@@ -67,7 +69,7 @@
 - `/lyric?id=…&source=auto` 使用 TIDAL 曲目 ID。可选 `auto`、`tidal`、`netease`、`qq`、`lrclib`。省略 `source` 时兼容旧客户端，仅查 TIDAL。未知来源返回 HTTP 400。
   - 自动模式查询 TIDAL、网易云音乐和 QQ 音乐，缺少同步原文及辅助行时再查 LRCLIB。第三方匹配要求歌名和首位歌手名一致（忽略标点、大小写和空格），已知时长时允许 4 秒误差。优先选择能对齐最多种辅助行的完整版本，其次选择有时间戳的版本。手动选择时不会混入其他来源。
   - 返回实际来源 `source`、原文 `lrc`、翻译 `tlyric` 和罗马音 `romalrc`。后三项可为 `null`，有内容时使用 `{"lyric":"…"}`。前端按时间戳对齐，允许 100 毫秒差异。无时间戳的文本仅在行数相同时按行匹配。
-- `/playback?id=…&quality=high`：`low`、`high`、`lossless`、`hires`。返回 `kind=file` 或 `kind=dash`，以响应中的实际音质和容器信息为准。
+- `/playback?id=…&quality=high`：`low`、`high`、`lossless`、`hires`。返回 `kind=file` 或 `kind=dash`，以响应中的实际音质和容器信息为准。`audioQuality` 为返回档位；有数据时 `bitDepth` 表示位深、`sampleRate` 表示采样率（Hz）。
 - `/video/url?id=…`：视频播放入口。`/video/hls` 与 `/media` 用于浏览器同源读取服务返回的媒体地址，不是通用代理。
 
 模型定义见 [`crates/shared/src/lib.rs`](../crates/shared/src/lib.rs)，路由注册见 [`crates/server/src/main.rs`](../crates/server/src/main.rs)。实际可用性受地区、授权范围、订阅、内容和上游服务影响。

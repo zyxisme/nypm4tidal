@@ -347,11 +347,26 @@ pub async fn fetch_new_albums(limit: u32) -> Result<Vec<Album>, String> {
         return Ok(Vec::new());
     };
     let mut list = albums(&module.items);
-    if (list.len() as u32) < limit
-        && let Some(data_path) = module.data_path.as_deref()
-        && let Ok(data) = fetch_page_data(data_path, limit, 0).await
+    let mut seen = std::collections::HashSet::new();
+    list.retain(|a| seen.insert(a.id));
+    let mut offset = module.items.len() as u32;
+    while (list.len() as u32) < limit
+        && i64::from(offset) < module.total
+        && let Some(path) = module.data_path.as_deref()
+        && let Ok(data) = fetch_page_data(path, limit, offset).await
     {
-        list.extend(albums(&data.items));
+        if data.offset != i64::from(offset) || data.items.is_empty() {
+            break;
+        }
+        offset += data.items.len() as u32;
+        list.extend(
+            albums(&data.items)
+                .into_iter()
+                .filter(|a| seen.insert(a.id)),
+        );
+        if i64::from(offset) >= data.total {
+            break;
+        }
     }
     Ok(list.into_iter().take(limit as usize).collect())
 }
@@ -377,53 +392,74 @@ thread_local! {
 
 struct CategoryPage {
     playlists: Vec<Playlist>,
-    /// Paging endpoint of the first module, for the rest of the list.
-    data_path: Option<String>,
+    // Each dataPath is indexed within its own module, not the flattened page.
+    modules: Vec<(String, u32)>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct CategoryCursor {
+    inline: usize,
+    module: usize,
+    consumed: u32,
 }
 
 /// Playlists of an editorial page (`pages/genre_pop` …) as one list.
 pub async fn fetch_top_playlists(
     cat: &str,
-    offset: u32,
+    mut cursor: CategoryCursor,
     limit: u32,
-) -> Result<(Vec<Playlist>, bool), String> {
+) -> Result<(Vec<Playlist>, Option<CategoryCursor>), String> {
     let cached = CATEGORY_PAGES.with(|pages| pages.borrow().get(cat).cloned());
     let page = match cached {
         Some(page) => page,
         None => {
             let loaded = fetch_page(cat).await?;
             let mut list = Vec::new();
-            let mut data_path = None;
+            let mut modules = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             for module in playlist_modules(&loaded) {
-                if data_path.is_none()
-                    && module.data_path.is_some()
+                if let Some(path) = &module.data_path
                     && module.total > module.items.len() as i64
                 {
-                    data_path = module.data_path.clone();
+                    modules.push((path.clone(), module.items.len() as u32));
                 }
-                list.extend(playlists(&module.items));
+                list.extend(
+                    playlists(&module.items)
+                        .into_iter()
+                        .filter(|p| seen.insert(p.id.clone())),
+                );
             }
             let page = Rc::new(CategoryPage {
                 playlists: list,
-                data_path,
+                modules,
             });
             CATEGORY_PAGES.with(|pages| pages.borrow_mut().insert(cat.to_string(), page.clone()));
             page
         }
     };
-    let first = page.playlists.len();
-    if (offset as usize) < first {
-        let end = (offset as usize + limit as usize).min(first);
-        let more = end < first || page.data_path.is_some();
-        return Ok((page.playlists[offset as usize..end].to_vec(), more));
-    }
-    let Some(data_path) = page.data_path.as_deref() else {
-        return Ok((Vec::new(), false));
+    let list = if cursor.inline < page.playlists.len() {
+        let start = cursor.inline;
+        cursor.inline = (start + limit as usize).min(page.playlists.len());
+        page.playlists[start..cursor.inline].to_vec()
+    } else if let Some((path, embedded)) = page.modules.get(cursor.module) {
+        let offset = embedded.saturating_add(cursor.consumed);
+        let data = fetch_page_data(path, limit, offset).await?;
+        if data.offset != i64::from(offset) {
+            return Err("发现分页位置异常，请刷新后重试".into());
+        }
+        let used = data.items.len() as u32;
+        if used == 0 || i64::from(offset) + i64::from(used) >= data.total {
+            cursor.module += 1;
+            cursor.consumed = 0;
+        } else {
+            cursor.consumed += used;
+        }
+        playlists(&data.items)
+    } else {
+        Vec::new()
     };
-    let data = fetch_page_data(data_path, limit, offset - first as u32).await?;
-    let list = playlists(&data.items);
-    let has_more = (offset as i64 + list.len() as i64) < data.total;
-    Ok((list, has_more))
+    let more = cursor.inline < page.playlists.len() || cursor.module < page.modules.len();
+    Ok((list, more.then_some(cursor)))
 }
 
 // ---------- tracks / lyrics / videos ----------
@@ -456,17 +492,6 @@ pub struct Playback {
 impl Playback {
     pub fn is_dash(&self) -> bool {
         self.kind == "dash"
-    }
-
-    /// Short quality label for the downloads list, e.g. `FLAC` or `Hi-Res`.
-    pub fn quality_label(&self) -> String {
-        match self.audio_quality.to_ascii_uppercase().as_str() {
-            "HI_RES_LOSSLESS" => "Hi-Res".to_string(),
-            "LOSSLESS" => "FLAC".to_string(),
-            "HIGH" => "AAC 320k".to_string(),
-            "LOW" => "AAC 96k".to_string(),
-            other => other.to_string(),
-        }
     }
 
     /// Container name for a download, e.g. `flac`, `m4a`, `mp4`.

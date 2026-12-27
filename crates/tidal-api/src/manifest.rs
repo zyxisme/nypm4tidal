@@ -312,53 +312,67 @@ fn parse_mpd_root(root: &XmlNode) -> Result<Manifest> {
         let filled = fill_template(template, rep_id, chosen.bandwidth, number, time);
         resolve_url(&chosen.base, &filled)
     };
-    let to_ms = |ticks: i64| ticks * 1000 / timescale;
-
-    let mut segments: Vec<Segment> = Vec::new();
+    // Keep the arithmetic wide: malformed manifests must not wrap a segment
+    // count or duration into a huge allocation.  DASH timestamps are in the
+    // same `timescale` everywhere, and are converted to milliseconds only at
+    // the API boundary.
+    let scale = i128::from(timescale);
+    let offset = i128::from(time_offset);
+    let period_ticks = (i128::from(period_duration_ms) * scale + 999) / 1000;
+    let invalid = || ApiError::upstream(502, "TIDAL DASH 清单分片数量或时间异常");
+    let to_ms = |ticks: i128| i64::try_from(ticks * 1000 / scale).map_err(|_| invalid());
+    const MAX_SEGMENTS: i128 = 100_000;
+    let mut segments = Vec::new();
+    let mut append = |start: i128, duration: i128, count: i128| -> Result<()> {
+        if count <= 0 || count > MAX_SEGMENTS - segments.len() as i128 {
+            return Err(invalid());
+        }
+        let duration_ms = to_ms(duration)?;
+        for index in 0..count {
+            let time = start + index * duration;
+            let number = start_number
+                .checked_add(segments.len() as i64)
+                .ok_or_else(invalid)?;
+            segments.push(Segment {
+                url: make_url(&media, number, time.try_into().map_err(|_| invalid())?),
+                start_ms: to_ms(time - offset)?,
+                duration_ms,
+            });
+        }
+        Ok(())
+    };
     let timeline = templates
         .iter()
         .find_map(|template| template.first("SegmentTimeline"));
     if let Some(timeline) = timeline {
-        let mut number = start_number;
-        let mut next_time = 0i64;
-        for entry in timeline.children_named("S") {
-            let start = entry
-                .attr("t")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(next_time);
-            let duration = entry.attr("d").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut next_time = 0i128;
+        let entries = timeline.children_named("S");
+        for (index, entry) in entries.iter().enumerate() {
+            let ticks = |value: &str| value.parse::<i64>().map(i128::from).map_err(|_| invalid());
+            let start = entry.attr("t").map(ticks).transpose()?.unwrap_or(next_time);
+            let duration = ticks(entry.attr("d").ok_or_else(invalid)?)?;
             if duration <= 0 {
-                continue;
+                return Err(invalid());
             }
-            let repeat = entry.attr("r").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let repeat = ticks(entry.attr("r").unwrap_or("0"))?;
             let count = if repeat < 0 {
-                let end = period_duration_ms * timescale / 1000;
-                ((end - start).max(0) + duration - 1) / duration
+                // A following S must specify the boundary. Only the final
+                // repeat can run to the period end, in media time.
+                let end = match entries.get(index + 1) {
+                    Some(next) => ticks(next.attr("t").ok_or_else(invalid)?)?,
+                    None if period_ticks > 0 => offset + period_ticks,
+                    None => return Err(invalid()),
+                };
+                (end - start + duration - 1) / duration
             } else {
                 repeat + 1
             };
-            for index in 0..count {
-                let time = start + index * duration;
-                segments.push(Segment {
-                    url: make_url(&media, number, time),
-                    start_ms: to_ms(time - time_offset),
-                    duration_ms: to_ms(duration),
-                });
-                number += 1;
-            }
+            append(start, duration, count)?;
             next_time = start + count * duration;
         }
-    } else if fixed_duration > 0 && period_duration_ms > 0 {
-        let count = (period_duration_ms * timescale + to_ms(fixed_duration) - 1)
-            / to_ms(fixed_duration).max(1);
-        for index in 0..count {
-            let time = index * fixed_duration;
-            segments.push(Segment {
-                url: make_url(&media, start_number + index, time),
-                start_ms: to_ms(time - time_offset),
-                duration_ms: to_ms(fixed_duration),
-            });
-        }
+    } else if fixed_duration > 0 && period_ticks > 0 {
+        let duration = i128::from(fixed_duration);
+        append(offset, duration, (period_ticks + duration - 1) / duration)?;
     }
     if segments.is_empty() {
         return Err(ApiError::upstream(
@@ -376,7 +390,7 @@ fn parse_mpd_root(root: &XmlNode) -> Result<Manifest> {
     } else {
         segments
             .last()
-            .map(|s| s.start_ms + s.duration_ms)
+            .map(|s| s.start_ms.saturating_add(s.duration_ms))
             .unwrap_or(0)
     };
     Ok(Manifest::Dash {
@@ -518,6 +532,73 @@ mod tests {
         );
         let manifest = parse_mpd(&mpd).unwrap();
         assert!(matches!(manifest, Manifest::Dash { ref codecs, .. } if codecs == "flac"));
+    }
+
+    #[test]
+    fn fixed_duration_uses_manifest_timescale_once() {
+        let mpd = r#"<MPD mediaPresentationDuration="PT12S">
+          <Period><AdaptationSet mimeType="audio/mp4" contentType="audio">
+            <Representation id="r" bandwidth="1" codecs="flac">
+              <SegmentTemplate timescale="48000" duration="192000" initialization="init" media="$Number$.m4s"/>
+            </Representation>
+          </AdaptationSet></Period>
+        </MPD>"#;
+        let Manifest::Dash { segments, .. } = parse_mpd(mpd).unwrap() else {
+            panic!("expected DASH");
+        };
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[2].start_ms, 8000);
+    }
+
+    #[test]
+    fn negative_repeat_stops_at_next_explicit_start() {
+        let mpd = r#"<MPD mediaPresentationDuration="PT16S">
+          <Period><AdaptationSet mimeType="audio/mp4" contentType="audio">
+            <Representation id="r" bandwidth="1" codecs="flac">
+              <SegmentTemplate timescale="1000" initialization="init" media="$Number$.m4s">
+                <SegmentTimeline>
+                  <S t="0" d="4000" r="-1"/><S t="8000" d="4000"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+            </Representation>
+          </AdaptationSet></Period>
+        </MPD>"#;
+        let Manifest::Dash { segments, .. } = parse_mpd(mpd).unwrap() else {
+            panic!("expected DASH");
+        };
+        assert_eq!(
+            segments.iter().map(|s| s.start_ms).collect::<Vec<_>>(),
+            vec![0, 4000, 8000]
+        );
+    }
+
+    #[test]
+    fn final_repeat_includes_offset_and_partial_segment() {
+        let mpd = MPD
+            .replace(
+                "timescale=\"48000\"",
+                "timescale=\"48000\" presentationTimeOffset=\"192000\"",
+            )
+            .replace(
+                r#"t="0" d="192000" r="1""#,
+                r#"t="192000" d="192000" r="-1""#,
+            );
+        let Manifest::Dash { segments, .. } = parse_mpd(&mpd).unwrap() else {
+            panic!()
+        };
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[2].start_ms, 8000);
+    }
+
+    #[test]
+    fn rejects_oversized_timeline_and_timestamp() {
+        for entry in [
+            r#"t="0" d="1" r="100000""#,
+            r#"t="9223372036854775807" d="2" r="2""#,
+        ] {
+            let mpd = MPD.replace(r#"t="0" d="192000" r="1""#, entry);
+            assert!(parse_mpd(&mpd).is_err());
+        }
     }
 
     #[test]

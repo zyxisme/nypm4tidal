@@ -95,7 +95,10 @@ async fn main() -> anyhow::Result<()> {
     let client = Arc::new(tidal_api::TidalClient::new(config));
     let media = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
+        // Bound stalled headers and individual reads (including buffered HLS),
+        // not the total lifetime of an active stream or download.
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .read_timeout(std::time::Duration::from_secs(45))
         .build()
         .map_err(|e| anyhow::anyhow!("media client: {e}"))?;
     let state = AppState {
@@ -233,10 +236,19 @@ async fn spa_entry(
         // Only content-versioned URLs may be cached immutably. Unversioned
         // WASM must be revalidated, otherwise an upgrade can mix old WASM with
         // the new JS glue.
-        let versioned = uri
-            .query()
-            .is_some_and(|q| q.split('&').any(|kv| kv.starts_with("v=")));
-        let cache = if path.starts_with("/assets/") || (path.ends_with(".wasm") && versioned) {
+        let current_wasm = path == "/nypm4tidal_bg.wasm"
+            && uri
+                .query()
+                .and_then(|q| q.strip_prefix("v="))
+                .is_some_and(|v| {
+                    v.len() == 16
+                        && v.bytes().all(|b| b.is_ascii_hexdigit())
+                        && read_asset(&state, "/index.html").is_some_and(|(html, _)| {
+                            String::from_utf8_lossy(&html)
+                                .contains(&format!("'/nypm4tidal.js?v={v}'"))
+                        })
+                });
+        let cache = if path.starts_with("/assets/") || current_wasm {
             "public, max-age=31536000, immutable"
         } else {
             "no-cache"

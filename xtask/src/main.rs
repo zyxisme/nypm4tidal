@@ -5,7 +5,9 @@
 //!   cargo xtask dist   - build web + musl static binary + verify
 
 use anyhow::{Context, Result, bail};
+use base64::Engine;
 use clap::{Parser, Subcommand};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -144,7 +146,18 @@ fn build_web() -> Result<PathBuf> {
                 path.display()
             );
         }
-        std::fs::write(&path, text.replace("__BUILD_VERSION__", &version))?;
+        let mut text = text.replace("__BUILD_VERSION__", &version);
+        if name == "sw.js" {
+            for (placeholder, bytes) in [("__WASM_SHA256__", &wasm_bytes), ("__CSS_SHA256__", &css)]
+            {
+                if !text.contains(placeholder) {
+                    bail!("sw.js is missing {placeholder}");
+                }
+                let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(bytes));
+                text = text.replace(placeholder, &hash);
+            }
+        }
+        std::fs::write(&path, text)?;
     }
 
     let wasm_size = std::fs::metadata(&wasm_out)?.len();

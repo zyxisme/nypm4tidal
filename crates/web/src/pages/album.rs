@@ -30,12 +30,7 @@ pub fn AlbumPage() -> impl IntoView {
             if id == 0 {
                 Err("无效的专辑 ID".to_string())
             } else {
-                match api::fetch_album(id).await {
-                    Ok(album) => Ok(album),
-                    // Offline (or API error): rebuild the page from the
-                    // album record stored alongside a downloaded song.
-                    Err(e) => offline_album(id).await.ok_or(e),
-                }
+                crate::downloads::load_album(id).await
             }
         }
     });
@@ -47,7 +42,7 @@ pub fn AlbumPage() -> impl IntoView {
         album_res
             .get()
             .and_then(|r| r.ok())
-            .map(|a| a.artist_id())
+            .map(|(a, _)| a.artist_id())
             .unwrap_or(0)
     });
     let more_res = LocalResource::new(move || {
@@ -73,7 +68,7 @@ pub fn AlbumPage() -> impl IntoView {
             {move || match album_res.get() {
                 None => view! { <PageLoading /> }.into_any(),
                 Some(Err(e)) => view! { <ErrorView message=e /> }.into_any(),
-                Some(Ok(album)) => {
+                Some(Ok((album, local))) => {
                     let album_id = album.id;
                     let cover = album.cover_or_default(1024);
                     let split1 = util::split_soundtrack_title(&album.name);
@@ -134,8 +129,11 @@ pub fn AlbumPage() -> impl IntoView {
                         }
                     };
                     let play_ctx = ctx.clone();
+                    let queue = std::sync::Arc::new(tracks.clone());
+                    let play_queue = queue.clone();
+                    let source = player::album_source(album_id, local);
                     let play_album = move |_| {
-                        player::play_album(&play_ctx, album_id, None);
+                        player::play_tracks(&play_ctx, (*play_queue).clone(), 0, player::album_source(album_id, local));
                     };
                     let dl_ctx = ctx.clone();
                     let download_all = move |_| {
@@ -186,10 +184,10 @@ pub fn AlbumPage() -> impl IntoView {
                                         kind="album".to_string()
                                         playlist_id=album_id.to_string()
                                         album_artist=artist_name.clone()
-                                        source_kind="album".to_string()
+                                        source_kind=source.kind.clone()
                                         source_id=album_id.to_string()
                                         source_path=format!("/album/{album_id}")
-                                        play_mode="album".to_string()
+                                        album_queue=queue.clone()
                                     />
                                 </div>
                             }
@@ -272,6 +270,9 @@ pub fn AlbumPage() -> impl IntoView {
                                     <span title=util::format_date_ms(publish_time)>{year}</span>
                                     <span>{format!(" · {size} 首歌")}</span>
                                     {format!(", {human_duration}")}
+                                    {album.audio_quality.as_deref().map(|value| view! {
+                                        <span class="quality-badge">{shared::audio_quality_detail(Some(value), None, None)}</span>
+                                    })}
                                 </div>
                                 {description_nonempty.then(|| view! {
                                     <div class="description" on:click=move |_| show_desc.set(true)>{description.clone()}</div>
@@ -356,19 +357,4 @@ pub fn AlbumPage() -> impl IntoView {
             }}
         </div>
     }
-}
-
-/// Album page data with no network: the album record captured at download
-/// time plus the downloaded songs of that album as its track list.
-async fn offline_album(album_id: i64) -> Option<shared::Album> {
-    let downloads = crate::cache::list_downloads().await.ok()?;
-    let mine: Vec<shared::Track> = downloads
-        .iter()
-        .filter(|m| m.album_id == album_id)
-        .map(|m| m.track.clone())
-        .collect();
-    let meta = downloads.iter().find(|m| m.album_id == album_id)?;
-    let mut album = meta.album_info.clone()?;
-    album.songs = mine;
-    Some(album)
 }

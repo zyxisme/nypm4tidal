@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "nypm4tidal"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "axum",
@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -2877,7 +2877,7 @@ dependencies = [
 
 [[package]]
 name = "tidal-api"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "console_error_panic_hook",
  "gloo-timers",
@@ -3609,10 +3609,12 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
+ "sha2 0.10.9",
 ]
 
 [[package]]

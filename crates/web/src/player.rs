@@ -18,6 +18,8 @@ const APP_NAME: &str = "nypm4tidal";
 
 thread_local! {
     static AUDIO: RefCell<Option<HtmlAudioElement>> = const { RefCell::new(None) };
+    static SOURCE_GENERATION: Cell<Option<u64>> = const { Cell::new(None) };
+    static CONSECUTIVE_FAILURES: Cell<usize> = const { Cell::new(0) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     static KEEPALIVE: RefCell<Vec<Box<dyn std::any::Any>>> = const { RefCell::new(Vec::new()) };
     static FM_LOADING: Cell<Option<u64>> = const { Cell::new(None) };
@@ -60,6 +62,12 @@ pub fn init_audio(ctx: &AppCtx) {
     {
         let ctx = ctx.clone();
         let ended = Closure::<dyn FnMut()>::new(move || {
+            if !SOURCE_GENERATION
+                .with(Cell::get)
+                .is_some_and(is_current_generation)
+            {
+                return;
+            }
             let state = ctx.player.get_untracked();
             if state.is_personal_fm {
                 play_next_fm(&ctx);
@@ -79,15 +87,13 @@ pub fn init_audio(ctx: &AppCtx) {
     {
         let ctx = ctx.clone();
         let error_cb = Closure::<dyn FnMut()>::new(move || {
-            let state = ctx.player.get_untracked();
-            if state.loading {
-                return;
+            if let Some(generation) = SOURCE_GENERATION.with(Cell::get) {
+                fail_track(
+                    &ctx,
+                    generation,
+                    "音频加载失败，可能受版权或网络限制".to_string(),
+                );
             }
-            ctx.player.update(|p| {
-                p.playing = false;
-                p.loading = false;
-            });
-            ctx.toast("音频加载失败，可能受版权或网络限制");
         });
         player_el.set_onerror(Some(error_cb.as_ref().unchecked_ref()));
         KEEPALIVE.with(|k| k.borrow_mut().push(Box::new(error_cb)));
@@ -265,6 +271,7 @@ fn attach_source(ctx: &AppCtx, generation: u64, url: &str, autoplay: bool) {
     let Some(a) = audio() else {
         return;
     };
+    SOURCE_GENERATION.with(|s| s.set(Some(generation)));
     a.set_src(url);
     a.set_volume(ctx.settings.get_untracked().volume.clamp(0.0, 1.0));
     a.load();
@@ -284,6 +291,7 @@ fn attach_source(ctx: &AppCtx, generation: u64, url: &str, autoplay: bool) {
                 match JsFuture::from(promise).await {
                     Ok(_) => {
                         if is_current_generation(generation) {
+                            CONSECUTIVE_FAILURES.with(|n| n.set(0));
                             ctx.player.update(|p| {
                                 p.playing = true;
                                 p.loading = false;
@@ -320,30 +328,42 @@ fn fail_track(ctx: &AppCtx, generation: u64, message: String) {
     if !is_current_generation(generation) {
         return;
     }
-    ctx.player.update(|p| {
-        p.playing = false;
-        p.loading = false;
+    // The same failure may be reported by both MSE and the audio element.
+    let failed = next_generation();
+    stop_playback(ctx);
+    let failures = CONSECUTIVE_FAILURES.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
     });
+    let limit = ctx.player.with_untracked(|p| {
+        if p.is_personal_fm {
+            3
+        } else {
+            (p.active_list().len() + p.play_next_list.len()).clamp(1, 3)
+        }
+    });
+    if failures >= limit {
+        CONSECUTIVE_FAILURES.with(|n| n.set(0));
+        ctx.toast(format!("{message}，已暂停，请重试"));
+        return;
+    }
     ctx.toast(message);
-    let ctx = ctx.clone();
+    let ctx = *ctx;
     spawn_local(async move {
         TimeoutFuture::new(1200).await;
-        if is_current_generation(generation) {
-            if ctx.player.get_untracked().is_personal_fm {
-                play_next_fm(&ctx);
-            } else {
-                play_next(&ctx, false);
-            }
+        if is_current_generation(failed) {
+            // An unavailable track must not re-enter Repeat One.
+            play_next(&ctx, true);
         }
     });
 }
 
 /// Start playing an already-resolved track.
 pub fn start_track(ctx: &AppCtx, track: Track, autoplay: bool) {
-    start_track_at(ctx, track, autoplay, 0.0);
+    start_track_at(ctx, track, autoplay, 0.0, false);
 }
 
-fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64) {
+fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64, local: bool) {
     let generation = next_generation();
     ctx.player.update(|p| {
         p.current = Some(track.clone());
@@ -362,6 +382,7 @@ fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64) {
     } else {
         util::set_document_title(APP_NAME);
     }
+    SOURCE_GENERATION.with(|s| s.set(None));
     // Detach the previous track even if resolving this one fails.
     if let Some(a) = audio() {
         let _ = a.pause();
@@ -379,33 +400,32 @@ fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64) {
         let id = track.id;
 
         // Prefer the local download cache; fall back to the network.
-        let cached_audio = if ctx.prefer_downloads() {
-            cache::get_audio(id).await.unwrap_or(None)
+        let cached = if (local || ctx.prefer_downloads())
+            && let Ok(Some(meta)) = cache::get_meta(id).await
+            && let Ok(Some(bytes)) = cache::get_audio(id).await
+            && !bytes.is_empty()
+        {
+            Some((meta, bytes))
         } else {
             None
         };
         if !is_current_generation(generation) {
             return;
         }
-        // A missing login applies to the whole queue, not just this track.
-        if cached_audio.is_none() && ctx.account_ready.get_untracked() && !ctx.can_play() {
+        if cached.is_none() && ctx.account_ready.get_untracked() && !ctx.can_play() {
             stop_playback(&ctx);
             ctx.toast("请先使用兼容播放或 Hi-Res 登录 TIDAL");
             return;
         }
-        if let Some(bytes) = cached_audio {
-            // Offline playback from the IndexedDB download cache.
-            if !is_current_generation(generation) {
-                return;
-            }
-            // Label the blob with the real container type (M4A / FLAC …)
-            // from the download record.
-            let format = cache::get_meta(id)
-                .await
-                .ok()
-                .flatten()
-                .map(|m| m.format)
-                .unwrap_or_else(|| "M4A".to_string());
+        if let Some((meta, bytes)) = cached {
+            let format = meta.format;
+            ctx.player.update(|p| {
+                if let Some(current) = p.current.as_mut() {
+                    current.audio_quality = meta.track.audio_quality;
+                    current.bit_depth = meta.track.bit_depth;
+                    current.sample_rate = meta.track.sample_rate;
+                }
+            });
             if !is_current_generation(generation) {
                 return;
             }
@@ -450,6 +470,14 @@ fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64) {
                 return;
             }
         }
+        // Resolve the actual tier and resolution only after any browser fallback.
+        ctx.player.update(|p| {
+            if let Some(current) = p.current.as_mut() {
+                current.audio_quality = Some(playback.audio_quality.clone());
+                current.bit_depth = playback.bit_depth;
+                current.sample_rate = playback.sample_rate;
+            }
+        });
         if playback.is_dash() {
             let name = track.name.clone();
             let ctx2 = ctx.clone();
@@ -589,9 +617,12 @@ pub fn play_playlist(
     let ctx = ctx.clone();
     let id = id.to_string();
     let epoch = ctx.session_epoch.get_untracked();
+    // Invalidate an older queue request immediately, before its network
+    // response can race a newer click.
+    let generation = next_generation();
     spawn_local(async move {
         let result = api::playlist_queue(&id, selection).await;
-        if ctx.session_epoch.get_untracked() != epoch {
+        if ctx.session_epoch.get_untracked() != epoch || !is_current_generation(generation) {
             return;
         }
         match result {
@@ -616,33 +647,40 @@ pub fn play_playlist(
     });
 }
 
-pub fn play_album(ctx: &AppCtx, id: i64, track_id: Option<i64>) {
-    let ctx = ctx.clone();
+pub fn play_album(ctx: &AppCtx, id: i64) {
+    let ctx = *ctx;
+    let generation = next_generation();
     spawn_local(async move {
-        match api::fetch_album(id).await {
-            Ok(album) => {
-                let ids: Vec<i64> = album.songs.iter().map(|t| t.id).collect();
-                let source = PlaylistSource {
-                    kind: "album".to_string(),
-                    id: album.id.to_string(),
-                    path: format!("/album/{}", album.id),
-                };
-                if let Some(tid) = track_id {
-                    play_ids(&ctx, ids, Some(tid), source);
-                } else {
-                    play_ids(&ctx, ids, None, source);
-                }
+        let result = crate::downloads::load_album(id).await;
+        if !is_current_generation(generation) {
+            return;
+        }
+        match result {
+            Ok((album, local)) => {
+                play_tracks(&ctx, album.songs, 0, album_source(id, local));
             }
             Err(e) => ctx.toast(format!("播放专辑失败：{e}")),
         }
     });
 }
 
+pub fn album_source(id: i64, local: bool) -> PlaylistSource {
+    PlaylistSource {
+        kind: if local { "downloads" } else { "album" }.into(),
+        id: id.to_string(),
+        path: format!("/album/{id}"),
+    }
+}
+
 pub fn play_artist(ctx: &AppCtx, id: i64, track_id: Option<i64>) {
     let ctx = ctx.clone();
+    let generation = next_generation();
     spawn_local(async move {
         match api::fetch_artist_top_tracks(id, 0, 100).await {
             Ok((songs, _)) => {
+                if !is_current_generation(generation) {
+                    return;
+                }
                 let ids: Vec<i64> = songs.iter().map(|t| t.id).collect();
                 let source = PlaylistSource {
                     kind: "artist".to_string(),
@@ -655,7 +693,10 @@ pub fn play_artist(ctx: &AppCtx, id: i64, track_id: Option<i64>) {
                     play_ids(&ctx, ids, None, source);
                 }
             }
-            Err(e) => ctx.toast(format!("播放歌手歌曲失败：{e}")),
+            Err(e) if is_current_generation(generation) => {
+                ctx.toast(format!("播放歌手歌曲失败：{e}"))
+            }
+            Err(_) => {}
         }
     });
 }
@@ -693,8 +734,13 @@ pub fn play_intelligence_list(ctx: &AppCtx, playlist_id: &str) {
     let ctx = ctx.clone();
     let playlist_id = playlist_id.to_string();
     let epoch = ctx.session_epoch.get_untracked();
+    let generation = next_generation();
     spawn_local(async move {
-        let Ok(ids) = api::playlist_track_ids(&playlist_id).await else {
+        let result = api::playlist_track_ids(&playlist_id).await;
+        if !ctx.session_active(epoch) || !is_current_generation(generation) {
+            return;
+        }
+        let Ok(ids) = result else {
             ctx.toast("获取歌单失败");
             return;
         };
@@ -704,7 +750,7 @@ pub fn play_intelligence_list(ctx: &AppCtx, playlist_id: &str) {
         }
         let pick = ids[(js_sys::Math::random() * ids.len() as f64) as usize % ids.len()];
         let radio = api::fetch_track_radio(pick).await;
-        if !ctx.session_active(epoch) {
+        if !ctx.session_active(epoch) || !is_current_generation(generation) {
             return;
         }
         match radio {
@@ -762,32 +808,8 @@ pub fn play_next(ctx: &AppCtx, user_initiated: bool) {
         replay_current(ctx);
         return;
     }
-    let list = state.active_list().to_vec();
-    if list.is_empty() {
-        return;
-    }
-    let current = state.active_index();
-    let next: isize = if state.reversed {
-        current as isize - 1
-    } else {
-        current as isize + 1
-    };
-    let next_idx = if next < 0 {
-        if state.repeat_mode == RepeatMode::On {
-            Some(list.len() - 1)
-        } else {
-            None
-        }
-    } else if next as usize >= list.len() {
-        if state.repeat_mode == RepeatMode::On {
-            Some(0)
-        } else {
-            None
-        }
-    } else {
-        Some(next as usize)
-    };
-    let Some(next_idx) = next_idx else {
+    let Some(next_idx) = state.next_index(state.active_index()) else {
+        next_generation();
         stop_playback(ctx);
         return;
     };
@@ -868,7 +890,11 @@ pub fn resume(ctx: &AppCtx) {
     let Some(a) = audio() else {
         return;
     };
-    if a.src().is_empty() {
+    if a.src().is_empty()
+        || !SOURCE_GENERATION
+            .with(Cell::get)
+            .is_some_and(is_current_generation)
+    {
         let state = ctx.player.get_untracked();
         if let Some(track) = state.current {
             let offset = if state.time >= state.duration {
@@ -876,16 +902,17 @@ pub fn resume(ctx: &AppCtx) {
             } else {
                 state.time
             };
-            start_track_at(ctx, track, true, offset);
+            start_track_at(ctx, track, true, offset, false);
         }
         return;
     }
     let _ = a.set_volume(ctx.settings.get_untracked().volume.clamp(0.0, 1.0));
+    let generation = GENERATION.with(Cell::get);
     match a.play() {
         Ok(promise) => {
             let ctx = ctx.clone();
             spawn_local(async move {
-                if JsFuture::from(promise).await.is_ok() {
+                if JsFuture::from(promise).await.is_ok() && is_current_generation(generation) {
                     ctx.player.update(|p| {
                         p.playing = true;
                     });
@@ -1017,6 +1044,7 @@ fn ensure_fm_tracks(ctx: &AppCtx, play: bool) {
     if !ctx.session_active(epoch) || (!play && FM_LOADING.with(|f| f.get() == Some(epoch))) {
         return;
     }
+    let generation = play.then(next_generation);
     FM_LOADING.with(|f| f.set(Some(epoch)));
     spawn_local(async move {
         let result = api::fetch_personal_fm().await;
@@ -1033,7 +1061,7 @@ fn ensure_fm_tracks(ctx: &AppCtx, play: bool) {
                 }
             });
         }
-        if play {
+        if generation.is_some_and(is_current_generation) {
             if ctx.personal_fm.with_untracked(Vec::is_empty) {
                 ctx.toast("获取私人 FM 失败");
             } else {
@@ -1099,27 +1127,25 @@ pub fn add_to_play_next(ctx: &AppCtx, id: i64) {
     }
 }
 
-pub fn play_now(ctx: &AppCtx, track: Track) {
-    let state = ctx.player.get_untracked();
-    if state.current.is_none() && state.list.is_empty() {
-        let id = track.id.to_string();
-        play_tracks(
-            ctx,
-            vec![track],
-            0,
-            PlaylistSource {
-                kind: "artist".to_string(),
-                id,
-                path: String::new(),
-            },
-        );
-        return;
-    }
+/// An explicit selection is not an enqueue operation. Preserve pending items
+/// and the position of the regular queue, even if a different song is next.
+pub fn play_now(ctx: &AppCtx, track: Track, local: bool) {
     ctx.player.update(|p| {
         p.is_personal_fm = false;
-        p.play_next_list.push(track.id);
+        if p.list.is_empty() {
+            prepare_list(p, vec![track.id], 0);
+            p.playlist_source = if local {
+                PlaylistSource {
+                    kind: "downloads".into(),
+                    id: "downloads".into(),
+                    path: "/downloads".into(),
+                }
+            } else {
+                PlaylistSource::default()
+            };
+        }
     });
-    play_next(ctx, true);
+    start_track_at(ctx, track, true, 0.0, local);
 }
 
 pub fn remove_play_next(ctx: &AppCtx, index: usize) {

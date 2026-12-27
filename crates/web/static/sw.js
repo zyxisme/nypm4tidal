@@ -2,10 +2,10 @@
 const CACHE = 'nypm4tidal-shell-__BUILD_VERSION__';
 const ENTRY = '/nypm4tidal.js?v=__BUILD_VERSION__';
 const CORE = [
-  '/',
-  '/styles.css?v=__BUILD_VERSION__',
-  ENTRY,
-  '/nypm4tidal_bg.wasm?v=__BUILD_VERSION__',
+  ['/', ['text/html']],
+  ['/styles.css?v=__BUILD_VERSION__', ['text/css'], 'sha256-__CSS_SHA256__'],
+  [ENTRY, ['text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript']],
+  ['/nypm4tidal_bg.wasm?v=__BUILD_VERSION__', ['application/wasm'], 'sha256-__WASM_SHA256__'],
 ];
 const EXTRAS = [
   '/manifest.webmanifest',
@@ -23,15 +23,43 @@ const EXTRAS = [
 
 async function installShell() {
   const cache = await caches.open(CACHE);
-  // A broken update must NOT activate and delete the last working shell.
-  // Refresh even immutable URLs in case a proxy served stale entry points.
-  await cache.addAll(CORE.map(path => new Request(path, { cache: 'reload' })));
-  const index = await cache.match('/');
-  if (!(await index.text()).includes(ENTRY)) {
-    throw new Error('Offline shell version mismatch');
+  // A 200 can be an HTML maintenance page or an asset from a different
+  // deployment. Verify MIME, versioned links and binary integrity first.
+  try {
+    for (const [path, types, integrity = ''] of CORE) {
+      const response = await fetch(new Request(path, { cache: 'reload', integrity }));
+      const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (response.status !== 200 || !types.includes(type)) {
+        throw new Error(`Invalid shell response: ${path} (${response.status}, ${type})`);
+      }
+      if (path === '/') {
+        const html = await response.clone().text();
+        if (!html.includes(ENTRY) || !html.includes('/styles.css?v=__BUILD_VERSION__')) {
+          throw new Error('Offline shell version mismatch');
+        }
+      }
+      if (path === ENTRY && !(await response.clone().text()).includes('"nypm4tidal_bg.wasm?v=__BUILD_VERSION__"')) {
+        throw new Error('Offline JS/WASM version mismatch');
+      }
+      await cache.put(path, response);
+    }
+  } catch (error) {
+    await caches.delete(CACHE);
+    throw error;
   }
   // A missing icon or font must not block the player.
-  await Promise.allSettled(EXTRAS.map(path => cache.add(path)));
+  await Promise.all(EXTRAS.map(async path => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      const response = await fetch(new Request(path, { signal: controller.signal, cache: 'reload' }));
+      if (response.ok && response.status === 200) await cache.put(path, response);
+    } catch {
+      // Optional artwork and fonts never block core installation.
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
   await self.skipWaiting();
 }
 
@@ -82,7 +110,7 @@ self.addEventListener('fetch', event => {
   // Only respond from our own version. In particular, don't cache arbitrary
   // same-origin requests, API responses or assets from an incoming release.
   const path = url.pathname + url.search;
-  if (CORE.includes(path) || EXTRAS.includes(path)) {
+  if (CORE.some(([corePath]) => corePath === path) || EXTRAS.includes(path)) {
     event.respondWith(caches.match(request, { cacheName: CACHE })
       .then(cached => cached || fetch(request)));
   }

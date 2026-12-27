@@ -83,6 +83,22 @@ impl PlayerUi {
         }
     }
 
+    /// Next regular queue position, also used by the queue preview.
+    pub fn next_index(&self, current: usize) -> Option<usize> {
+        let len = self.active_list().len();
+        if current >= len {
+            return None;
+        }
+        let wrap = self.repeat_mode == RepeatMode::On;
+        if self.reversed {
+            current.checked_sub(1).or_else(|| wrap.then_some(len - 1))
+        } else if current + 1 < len {
+            Some(current + 1)
+        } else {
+            wrap.then_some(0)
+        }
+    }
+
     pub fn set_active_index(&mut self, index: usize) {
         if self.shuffle && !self.shuffled_list.is_empty() {
             self.shuffled_index = index;

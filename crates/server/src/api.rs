@@ -323,7 +323,7 @@ pub async fn hires_start(
     if let Err(err) = require_marker(&headers) {
         return fail(err);
     }
-    ok(&state.client.hires_login_start())
+    respond(state.client.hires_login_start())
 }
 
 pub async fn hires_complete(

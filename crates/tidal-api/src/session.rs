@@ -127,21 +127,44 @@ pub struct Store {
     pending_file: PathBuf,
     sessions: Mutex<StoredSessions>,
     pending: Mutex<PendingLogins>,
+    /// Last persistence error, retained for diagnostics instead of silently
+    /// pretending an in-memory login was durable.
+    io_error: Mutex<Option<String>>,
 }
 
 impl Store {
     pub fn new(data_dir: &Path) -> Self {
-        let _ = std::fs::create_dir_all(data_dir);
+        let mut startup_error = std::fs::create_dir_all(data_dir)
+            .err()
+            .map(|e| format!("创建会话目录失败: {e}"));
         let file = data_dir.join("sessions.json");
         let pending_file = data_dir.join("pending-logins.json");
-        let sessions = read_json(&file).unwrap_or_default();
-        let mut pending: PendingLogins = read_json(&pending_file).unwrap_or_default();
+        let sessions = match read_json(&file) {
+            Ok(Some(value)) => value,
+            Ok(None) => StoredSessions::default(),
+            Err(error) => {
+                startup_error.get_or_insert(error);
+                StoredSessions::default()
+            }
+        };
+        let mut pending: PendingLogins = match read_json(&pending_file) {
+            Ok(Some(value)) => value,
+            Ok(None) => PendingLogins::default(),
+            Err(error) => {
+                startup_error.get_or_insert(error);
+                PendingLogins::default()
+            }
+        };
         pending.prune(now_ms());
+        if let Some(error) = &startup_error {
+            tracing::error!("会话持久化初始化失败: {error}");
+        }
         Self {
             file,
             pending_file,
             sessions: Mutex::new(sessions),
             pending: Mutex::new(pending),
+            io_error: Mutex::new(startup_error),
         }
     }
 
@@ -154,49 +177,78 @@ impl Store {
         }
     }
 
-    /// Change the stored session of a login, creating it when needed. The
-    /// anonymous token is never stored.
-    pub fn update_session(&self, kind: SlotKind, change: impl FnOnce(&mut StoredSession)) {
-        // Serialize the file write under the same lock as the mutation so a
-        // slower write cannot restore a login after a newer logout.
+    /// Hold the per-file lock through the rename so concurrent updates cannot
+    /// overwrite a newer snapshot or race on the same temporary file.
+    pub fn update_session(
+        &self,
+        kind: SlotKind,
+        change: impl FnOnce(&mut StoredSession),
+    ) -> Result<()> {
         let mut sessions = lock(&self.sessions);
         let Some(slot) = sessions.slot(kind) else {
-            return;
+            return Ok(());
         };
         let session = slot.get_or_insert_with(StoredSession::default);
         if session.created_at == 0 {
             session.created_at = now_ms();
         }
         change(session);
-        if let Ok(json) = serde_json::to_value(&*sessions) {
-            write_json(&self.file, &json);
-        }
+        self.persist(&self.file, &*sessions)
     }
 
-    pub fn remove_session(&self, kind: SlotKind) {
+    fn save_login(&self, kind: SlotKind, login: StoredSession) -> Result<()> {
+        let mut sessions = lock(&self.sessions);
+        let Some(slot) = sessions.slot(kind) else {
+            return Ok(());
+        };
+        let prior = slot.replace(login);
+        if let Err(error) = self.persist(&self.file, &*sessions) {
+            *sessions.slot(kind).unwrap() = prior;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn remove_session(&self, kind: SlotKind) -> Result<()> {
         let mut sessions = lock(&self.sessions);
         if let Some(slot) = sessions.slot(kind) {
             *slot = None;
         }
-        if let Ok(json) = serde_json::to_value(&*sessions) {
-            write_json(&self.file, &json);
-        }
+        self.persist(&self.file, &*sessions).map_err(|_| {
+            ApiError::new(
+                500,
+                "session_storage_error",
+                "本次运行已清除登录，但保存失败，重启后可能恢复，请检查数据目录",
+            )
+        })
     }
 
     pub fn pending(&self) -> PendingLogins {
         lock(&self.pending).clone()
     }
 
-    pub fn update_pending(&self, change: impl FnOnce(&mut PendingLogins)) {
-        let snapshot = {
-            let mut pending = lock(&self.pending);
-            pending.prune(now_ms());
-            change(&mut pending);
-            serde_json::to_value(&*pending).ok()
-        };
-        if let Some(json) = snapshot {
-            write_json(&self.pending_file, &json);
-        }
+    pub fn update_pending(&self, change: impl FnOnce(&mut PendingLogins)) -> Result<()> {
+        let mut pending = lock(&self.pending);
+        pending.prune(now_ms());
+        change(&mut pending);
+        self.persist(&self.pending_file, &*pending)
+    }
+
+    fn persist(&self, path: &Path, value: &impl Serialize) -> Result<()> {
+        write_json(path, value).map_err(|error| {
+            tracing::error!("会话持久化失败: {error}");
+            *lock(&self.io_error) = Some(error);
+            ApiError::new(
+                500,
+                "session_storage_error",
+                "登录状态保存失败，请检查服务端数据目录",
+            )
+        })
+    }
+
+    /// Exposed for health/diagnostic callers; a failed write is not hidden.
+    pub fn persistence_error(&self) -> Option<String> {
+        lock(&self.io_error).clone()
     }
 }
 
@@ -206,20 +258,34 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+fn read_json<T: DeserializeOwned>(path: &Path) -> std::result::Result<Option<T>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("读取 {} 失败: {error}", path.display())),
+    };
+    serde_json::from_str(&text).map(Some).map_err(|error| {
+        format!(
+            "解析 {} 失败（第 {} 行，第 {} 列）",
+            path.display(),
+            error.line(),
+            error.column()
+        )
+    })
 }
 
-fn write_json(path: &Path, value: &Value) {
+fn write_json(path: &Path, value: &impl Serialize) -> std::result::Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     let body = match serde_json::to_vec_pretty(value) {
         Ok(body) => body,
-        Err(_) => return,
+        Err(error) => return Err(format!("序列化 {} 失败: {error}", path.display())),
     };
-    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    std::fs::write(&tmp, body)
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("写入 {} 失败: {error}", path.display())
+        })
 }
 
 // ---------------- token slot ----------------
@@ -290,22 +356,25 @@ impl TokenSlot {
     }
 
     /// Keep the tokens of a finished login. Never inherit a previous user's details.
-    pub fn store_login(&self, token: &TokenResponse) -> u64 {
+    pub fn store_login(&self, token: &TokenResponse) -> Result<u64> {
         let mut state = lock(&self.state);
-        state.generation = state.generation.wrapping_add(1);
-        state.access_token = token.access_token.clone();
-        state.expires_at = now_ms() + token.expires_in.unwrap_or(3600).max(0) * 1000;
-        state.refresh_token = token.refresh_token.clone().filter(|t| !t.is_empty());
-        self.store.update_session(self.kind, |stored| {
-            *stored = StoredSession {
-                access_token: state.access_token.clone(),
-                expires_at: state.expires_at,
-                refresh_token: state.refresh_token.clone().unwrap_or_default(),
+        let expires_at = now_ms() + token.expires_in.unwrap_or(3600).max(0) * 1000;
+        let refresh_token = token.refresh_token.clone().filter(|t| !t.is_empty());
+        self.store.save_login(
+            self.kind,
+            StoredSession {
+                access_token: token.access_token.clone(),
+                expires_at,
+                refresh_token: refresh_token.clone().unwrap_or_default(),
                 created_at: now_ms(),
                 ..Default::default()
-            };
-        });
-        state.generation
+            },
+        )?;
+        state.generation = state.generation.wrapping_add(1);
+        state.access_token = token.access_token.clone();
+        state.expires_at = expires_at;
+        state.refresh_token = refresh_token;
+        Ok(state.generation)
     }
 
     pub(crate) fn update_stored(
@@ -317,29 +386,30 @@ impl TokenSlot {
         if state.generation != generation {
             return false;
         }
-        self.store.update_session(self.kind, change);
-        true
+        self.store.update_session(self.kind, change).is_ok()
     }
 
-    pub fn clear(&self) {
+    pub fn clear(&self) -> Result<()> {
         let mut state = lock(&self.state);
-        self.clear_locked(&mut state);
+        self.clear_locked(&mut state)
     }
 
-    pub(crate) fn clear_if_current(&self, generation: u64, after: impl FnOnce()) {
+    pub(crate) fn clear_if_current(&self, generation: u64, after: impl FnOnce()) -> Result<()> {
         let mut state = lock(&self.state);
         if state.generation == generation {
-            self.clear_locked(&mut state);
+            let result = self.clear_locked(&mut state);
             after();
+            return result;
         }
+        Ok(())
     }
 
-    fn clear_locked(&self, state: &mut TokenState) {
+    fn clear_locked(&self, state: &mut TokenState) -> Result<()> {
         *state = TokenState {
             generation: state.generation.wrapping_add(1),
             ..Default::default()
         };
-        self.store.remove_session(self.kind);
+        self.store.remove_session(self.kind)
     }
 
     fn valid_token(&self) -> Option<String> {
@@ -391,7 +461,7 @@ impl TokenSlot {
             Ok(token) => token,
             Err(err) if used_refresh_token && err.code == "session_expired" => {
                 // TIDAL rejected the refresh token for good; the login is gone.
-                self.clear_locked(&mut state);
+                self.clear_locked(&mut state)?;
                 return Err(self.login_error());
             }
             Err(err) => return Err(err),
@@ -409,7 +479,7 @@ impl TokenSlot {
             if let Some(refresh) = rotated {
                 stored.refresh_token = refresh;
             }
-        });
+        })?;
         Ok(token.access_token)
     }
 
@@ -422,5 +492,67 @@ impl TokenSlot {
             }
             SlotKind::Anonymous => ApiError::login_required(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_updates_are_serialized_across_restart() {
+        let dir = std::env::temp_dir().join(auth::random_hex(12));
+        let store = Store::new(&dir);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let store = &store;
+                scope.spawn(move || {
+                    store
+                        .update_pending(|logins| {
+                            logins.device.insert(
+                                i.to_string(),
+                                PendingDevice {
+                                    device_code: String::new(),
+                                    expires_at: now_ms() + PENDING_LOGIN_TTL_MS,
+                                    interval: 5,
+                                },
+                            );
+                        })
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(Store::new(&dir).pending().device.len(), 8);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_and_unwritable_stores_report_failure_without_exposing_contents() {
+        let dir = std::env::temp_dir().join(auth::random_hex(12));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("sessions.json"),
+            r#"{"device":"invalid-test-value"}"#,
+        )
+        .unwrap();
+        let store = Store::new(&dir);
+        assert!(
+            !store
+                .persistence_error()
+                .unwrap()
+                .contains("invalid-test-value")
+        );
+        std::fs::create_dir(dir.join("sessions.json.tmp")).unwrap();
+        assert!(
+            store
+                .save_login(SlotKind::Device, StoredSession::default())
+                .is_err()
+        );
+        assert!(store.session(SlotKind::Device).is_none());
+        assert!(store.remove_session(SlotKind::Device).is_err());
+        std::fs::create_dir(dir.join("pending-logins.json")).unwrap();
+        assert!(store.update_pending(|_| {}).is_err());
+        assert!(!dir.join("pending-logins.json.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

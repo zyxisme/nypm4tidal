@@ -650,25 +650,28 @@ impl TidalClient {
             Some("device") => self.logout_legacy(LegacyKind::Device).await,
             Some("hires") => self.logout_legacy(LegacyKind::Hires).await,
             Some("all") | None => {
-                self.logout_official();
-                self.logout_legacy(LegacyKind::Device).await;
-                self.logout_legacy(LegacyKind::Hires).await;
+                // Clear every in-memory slot even when the directory is unwritable.
+                let official = self.logout_official();
+                let device = self.logout_legacy(LegacyKind::Device).await;
+                let hires = self.logout_legacy(LegacyKind::Hires).await;
+                official.and(device).and(hires)
             }
             Some(other) => return Err(ApiError::bad_request(format!("未知的登录方式：{other}"))),
-        }
+        }?;
         Ok(self.account_status().await)
     }
 
-    fn logout_official(&self) {
-        self.official.clear();
+    fn logout_official(&self) -> Result<()> {
+        let result = self.official.clear();
         self.cache.invalidate_prefix("official-collection/");
         *lock(&self.official_user) = None;
+        result
     }
 
-    async fn logout_legacy(&self, kind: LegacyKind) {
+    async fn logout_legacy(&self, kind: LegacyKind) -> Result<()> {
         let session = self.legacy(kind);
         if !session.token.has_session() {
-            return;
+            return Ok(());
         }
         let generation = session.token.generation();
         // Tell TIDAL, best effort; the local session goes either way.
@@ -683,7 +686,7 @@ impl TidalClient {
         }
         session.token.clear_if_current(generation, || {
             *lock(&session.info) = SessionInfo::default();
-        });
+        })
     }
 
     // ---------------- logins ----------------
@@ -711,7 +714,7 @@ impl TidalClient {
                     interval,
                 },
             );
-        });
+        })?;
         Ok(DeviceLoginStart {
             id,
             user_code: auth.user_code,
@@ -728,7 +731,7 @@ impl TidalClient {
             return Ok(DeviceLoginPoll::Expired);
         };
         if pending.expires_at < now_ms() {
-            self.remove_pending_device(id);
+            self.remove_pending_device(id)?;
             return Ok(DeviceLoginPoll::Expired);
         }
         let poll = auth::poll_device(
@@ -749,21 +752,21 @@ impl TidalClient {
                     if let Some(entry) = logins.device.get_mut(id) {
                         entry.interval = interval;
                     }
-                });
+                })?;
                 DeviceLoginPoll::SlowDown { interval }
             }
             DevicePoll::Expired => {
-                self.remove_pending_device(id);
+                self.remove_pending_device(id)?;
                 DeviceLoginPoll::Expired
             }
             DevicePoll::Denied(error) => {
-                self.remove_pending_device(id);
+                self.remove_pending_device(id)?;
                 DeviceLoginPoll::Denied { error }
             }
             DevicePoll::Done(token) => {
                 self.complete_legacy_login(LegacyKind::Device, &token)
                     .await?;
-                self.remove_pending_device(id);
+                self.remove_pending_device(id)?;
                 DeviceLoginPoll::Done {
                     account: Box::new(self.account_status().await),
                 }
@@ -771,15 +774,15 @@ impl TidalClient {
         })
     }
 
-    fn remove_pending_device(&self, id: &str) {
+    fn remove_pending_device(&self, id: &str) -> Result<()> {
         self.store.update_pending(|pending| {
             pending.device.remove(id);
-        });
+        })
     }
 
     /// Start the Hi-Res login: the user opens `login_url`, logs in on
     /// tidal.com and pastes the address of the page they land on back.
-    pub fn hires_login_start(&self) -> PkceLoginStart {
+    pub fn hires_login_start(&self) -> Result<PkceLoginStart> {
         let id = auth::random_token(16);
         let verifier = auth::random_token(64);
         let client_unique_key = auth::random_hex(8);
@@ -805,13 +808,13 @@ impl TidalClient {
                     expires_at: now_ms() + PENDING_LOGIN_TTL_MS,
                 },
             );
-        });
-        PkceLoginStart {
+        })?;
+        Ok(PkceLoginStart {
             id,
             login_url,
             redirect_uri: auth::LEGACY_PKCE_REDIRECT_URI.to_string(),
             expires_in: PENDING_LOGIN_TTL_MS / 1000,
-        }
+        })
     }
 
     /// Finish the Hi-Res login with the redirect URL the user pasted.
@@ -847,13 +850,13 @@ impl TidalClient {
             .await?;
         self.store.update_pending(|pending| {
             pending.hires.remove(id);
-        });
+        })?;
         Ok(self.account_status().await)
     }
 
     async fn complete_legacy_login(&self, kind: LegacyKind, token: &TokenResponse) -> Result<()> {
         let session = self.legacy(kind);
-        let generation = session.token.store_login(token);
+        let generation = session.token.store_login(token)?;
         let user_id = token
             .user_id
             .or_else(|| token.user.as_ref().and_then(|u| opt_i64(u, "userId")));
@@ -933,7 +936,7 @@ impl TidalClient {
                     expires_at: now_ms() + PENDING_LOGIN_TTL_MS,
                 },
             );
-        });
+        })?;
         let url = auth::authorize_url(&[
             ("response_type", "code"),
             ("client_id", self.config.client_id.as_str()),
@@ -957,7 +960,7 @@ impl TidalClient {
             .filter(|pending| pending.expires_at > now_ms());
         self.store.update_pending(|pending| {
             pending.official.remove(state);
-        });
+        })?;
         let pending =
             pending.ok_or_else(|| ApiError::bad_request("登录回调无效或已过期，请重试"))?;
         let scope = self.config.scope_string();
@@ -974,7 +977,7 @@ impl TidalClient {
             ],
         )
         .await?;
-        self.official.store_login(&token);
+        self.official.store_login(&token)?;
         self.cache.invalidate_prefix("official-collection/");
         *lock(&self.official_user) = None;
         self.official_profile().await;

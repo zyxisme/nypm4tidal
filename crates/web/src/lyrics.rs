@@ -314,6 +314,7 @@ pub fn LyricsPage() -> impl IntoView {
                     let (source_path, duration, playing, repeat_mode, shuffle, is_fm) = playback.get();
                     let track_id = track.id;
                     let title = track.name.clone();
+                    let quality = track.quality_detail();
                     let cover = (!ctx.text_only.get()).then(|| crate::downloads::local_cover_source(
                         track.album_id(),
                         track.cover_or_default(1024),
@@ -399,7 +400,8 @@ pub fn LyricsPage() -> impl IntoView {
                                                 view! { <span>{title.clone()}</span> }.into_any()
                                             }}
                                         </div>
-                                        <div class="subtitle">
+                                        <div class="subtitle" title=quality.clone()>
+                                            <span class="quality-badge">{quality.clone()}</span>" "
                                             {if let Some(ar) = artist.clone() {
                                                 if ar.id != 0 {
                                                     let name = ar.name.clone();

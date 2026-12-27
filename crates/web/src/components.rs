@@ -393,7 +393,7 @@ pub fn Cover(
         let kind = kind.clone();
         let id = id.clone();
         move || match kind.as_str() {
-            "album" => player::play_album(&ctx, numeric_id, None),
+            "album" => player::play_album(&ctx, numeric_id),
             "playlist" => player::play_playlist(&ctx, &id, None, false),
             "artist" => player::play_artist(&ctx, numeric_id, None),
             _ => {}
@@ -472,6 +472,7 @@ pub struct RowItem {
     pub sub_artist_id: i64,
     pub privacy: bool,
     pub explicit: bool,
+    pub quality: String,
 }
 
 impl RowItem {
@@ -495,6 +496,7 @@ impl RowItem {
             sub_artist_id: 0,
             privacy: p.is_private(),
             explicit: false,
+            quality: String::new(),
         }
     }
 
@@ -523,6 +525,11 @@ impl RowItem {
             sub_artist_id,
             privacy: false,
             explicit: a.is_explicit(),
+            quality: a
+                .audio_quality
+                .as_deref()
+                .map(|quality| shared::audio_quality_detail(Some(quality), None, None))
+                .unwrap_or_default(),
         }
     }
 
@@ -536,6 +543,7 @@ impl RowItem {
             sub_artist_id: 0,
             privacy: false,
             explicit: false,
+            quality: String::new(),
         }
     }
 }
@@ -579,6 +587,7 @@ pub fn CoverRow(
             let sub_artist_id = item.sub_artist_id;
             let privacy = item.privacy;
             let explicit = item.explicit;
+            let quality = item.quality.clone();
             let image_url = item.image_url.clone();
             let play_size = if play_button_size == 0 {
                 22
@@ -598,6 +607,7 @@ pub fn CoverRow(
                             {explicit.then(|| view! { <span class="explicit-symbol"><Icon name="explicit" /></span> })}
                             {privacy.then(|| view! { <span class="lock-icon"><Icon name="lock" /></span> })}
                             <A href=format!("/{item_kind}/{id}")>{name}</A>
+                            {(!quality.is_empty()).then(|| view! { <span class="quality-badge" title="音频质量">{quality.clone()}</span> })}
                         </div>
                         {(!sub_line.is_empty()).then(|| {
                             if sub_artist_id != 0 {
@@ -736,7 +746,10 @@ pub fn TrackList(
     #[prop(optional)] queue_mode: bool,
     #[prop(optional)] queue_play: bool,
     #[prop(optional)] no_dblclick: bool,
-    /// `playlist` / `album`: double-clicking fetches the full source list
+    /// A split disc view still plays the full, already-resolved album.
+    #[prop(optional)]
+    album_queue: Option<std::sync::Arc<Vec<Track>>>,
+    /// `playlist`: double-clicking fetches the full source list
     /// before starting playback (upstream `playPlaylistByID`/`playAlbumByID`).
     #[prop(optional, into)]
     play_mode: String,
@@ -766,11 +779,9 @@ pub fn TrackList(
         },
         path: source_path.clone(),
     };
-    // An album list passes the album's id as `playlist_id`.
-    let list_album_id: i64 = playlist_id.parse().unwrap_or(0);
     let current_id =
-        Memo::new(move |_| ctx.player.get().current.as_ref().map(|t| t.id).unwrap_or(0));
-    let all_tracks = tracks.clone();
+        Memo::new(move |_| ctx.player.with(|p| p.current.as_ref().map_or(0, |t| t.id)));
+    let all_tracks = std::sync::Arc::new(tracks.clone());
     let kind_for_rows = kind.clone();
     let play_mode_for_rows = play_mode.clone();
     let rows = tracks
@@ -790,6 +801,7 @@ pub fn TrackList(
             let track_id = track.id;
             let name = track.name.clone();
             let explicit = track.explicit();
+            let quality = track.quality_detail();
             let cover = track.cover_or_default(224);
             let album_id = track.album_id();
             let album_name = track.album_name();
@@ -826,9 +838,9 @@ pub fn TrackList(
             let source_index = track.index;
             let queue_position = source_index.and_then(|i| usize::try_from(i).ok()).unwrap_or(index);
             let refetch_playlist = play_mode_for_rows == "playlist" && !playlist_id.is_empty();
-            let refetch_album = play_mode_for_rows == "album" && list_album_id != 0;
             let liked_path = source_path == "/library/liked-songs";
             let unavailable_reason = track.unplayable_reason();
+            let album_queue = album_queue.clone();
             let play_now = {
                 let ctx_play = ctx_play.clone();
                 let source = source_for_row.clone();
@@ -838,10 +850,12 @@ pub fn TrackList(
                         player::play_queued_track(&ctx_play, id, queue_position, queue_mode);
                     } else if refetch_playlist {
                         player::play_playlist(&ctx_play, &playlist_for_play, Some((id, source_index)), liked_path);
-                    } else if refetch_album {
-                        player::play_album(&ctx_play, list_album_id, Some(id));
+                    } else if let Some(album) = &album_queue {
+                        if let Some(start) = album.iter().position(|track| track.id == id) {
+                            player::play_tracks(&ctx_play, (**album).clone(), start, source.clone());
+                        }
                     } else {
-                        player::play_tracks(&ctx_play, play_queue.clone(), index, source.clone());
+                        player::play_tracks(&ctx_play, (*play_queue).clone(), index, source.clone());
                     }
                 }
             };
@@ -863,7 +877,7 @@ pub fn TrackList(
             let open_menu = {
                 let ctx_menu = ctx_menu.clone();
                 let track = track.clone();
-                let menu_kind = row_kind.clone();
+                let menu_kind = if source_for_row.kind == "downloads" { "downloads".to_string() } else { row_kind.clone() };
                 let menu_album_artist = album_artist.clone();
                 move |ev: web_sys::MouseEvent| {
                     ev.prevent_default();
@@ -943,20 +957,23 @@ pub fn TrackList(
                     })}
                     <div class="title-and-artist">
                         <div class="container">
-                            <div class="title">
-                                {name}
-                                {move || {
-                                    let s = subtitle.get();
-                                    (!s.is_empty()).then(|| view! { <span class="sub-title" title=s.clone()>{format!("({s})")}</span> })
-                                }}
-                                {is_album.then(|| view! {
-                                    <span class="featured">
-                                        <ArtistsInLine artists=artists_album.clone() exclude=album_artist.clone() prefix="-".to_string() />
-                                    </span>
-                                })}
-                                {(is_album && explicit).then(|| view! {
-                                    <span class="explicit-symbol"><Icon name="explicit" /></span>
-                                })}
+                            <div class="track-heading">
+                                <div class="title">
+                                    {name}
+                                    {move || {
+                                        let s = subtitle.get();
+                                        (!s.is_empty()).then(|| view! { <span class="sub-title" title=s.clone()>{format!("({s})")}</span> })
+                                    }}
+                                    {is_album.then(|| view! {
+                                        <span class="featured">
+                                            <ArtistsInLine artists=artists_album.clone() exclude=album_artist.clone() prefix="-".to_string() />
+                                        </span>
+                                    })}
+                                    {(is_album && explicit).then(|| view! {
+                                        <span class="explicit-symbol"><Icon name="explicit" /></span>
+                                    })}
+                                </div>
+                                <span class="quality-badge" title=quality.clone()>{quality.clone()}</span>
                             </div>
                             {(!is_album).then(|| view! {
                                 <div class="artist">
@@ -1099,6 +1116,7 @@ pub fn FMCard() -> impl IntoView {
         let album_id = track.album_id();
         let cover = track.cover_or_default(512);
         let name = track.name.clone();
+        let quality = track.quality_detail();
         let artists = track.artist_refs().to_vec();
         let id = track.id;
         let nav_album = navigate.clone();
@@ -1129,7 +1147,7 @@ pub fn FMCard() -> impl IntoView {
                 />
                 <div class="right-part">
                     <div class="info">
-                        <div class="title">{name}</div>
+                        <div class="title">{name}<span class="quality-badge" title=quality.clone()>{quality.clone()}</span></div>
                         <div class="artist">
                             {artists_inline_view(artists, String::new(), String::new())}
                             <Show when=move || ctx.text_only.get() && album_id != 0>
@@ -1402,6 +1420,7 @@ pub fn PlayerBar() -> impl IntoView {
                     track.cover_or_default(224),
                 ));
                 let title = track.name.clone();
+                let quality = track.quality_detail();
                 let artists = track.artist_refs().to_vec();
                 let artists_text = track.artist_names();
                 let duration = if s.duration > 0.5 {
@@ -1515,7 +1534,7 @@ pub fn PlayerBar() -> impl IntoView {
                                             }
                                         />
                                     })}
-                                    <div class="track-info" title=artists_text.clone()>
+                                    <div class="track-info" title=format!("{artists_text} · {quality}")>
                                         <div
                                             class="name"
                                             class:has-list=has_list
@@ -1527,6 +1546,7 @@ pub fn PlayerBar() -> impl IntoView {
                                         >{title}</div>
                                         <div class="artist">
                                             {artists_inline_view(artists, String::new(), String::new())}
+                                            <span class="quality-badge" title=quality.clone()>{quality.clone()}</span>
                                             {(settings.text_only() && album_id != 0).then(|| view! {
                                                 " · "<A href=format!("/album/{album_id}")>"专辑"</A>
                                             })}
@@ -1918,6 +1938,7 @@ pub fn ContextMenuHost() -> impl IntoView {
                     let playlist_id = context.playlist_id.clone();
                     let playlist_index = context.playlist_index;
                     let queue_index = context.queue_index;
+                    let local_play = context.source_type == "downloads";
                     let downloaded = ctx_for_items.is_downloaded(track.id);
 
                     let c_play = ctx_for_items.clone();
@@ -1943,7 +1964,7 @@ pub fn ContextMenuHost() -> impl IntoView {
                             <hr />
                             <div class="item" on:click=move |_| {
                                 c_play.close_menu();
-                                player::play_now(&c_play, t_play.clone());
+                                player::play_now(&c_play, t_play.clone(), local_play);
                             }>"播放"</div>
                             <div class="item" on:click=move |_| {
                                 c_queue.close_menu();

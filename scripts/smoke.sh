@@ -48,6 +48,24 @@ if [ -n "${NYPMTIDAL_VERSION:-}" ]; then
   echo "ok: CLI and health version $expected"
 fi
 check "spa fallback" "/playlist/12345" 200
+asset_version="$(sed -n "s|.*'/nypm4tidal.js?v=\([0-9a-f]\{16\}\)'.*|\1|p" "$DATA_DIR/body")"
+test -n "$asset_version" && grep -Fq "/styles.css?v=$asset_version" "$DATA_DIR/body" || {
+  echo "FAIL: HTML references inconsistent JS/CSS versions"
+  exit 1
+}
+check "service worker" "/sw.js" 200
+grep -Fq "nypm4tidal-shell-$asset_version" "$DATA_DIR/body"
+check "versioned JS" "/nypm4tidal.js?v=$asset_version" 200
+grep -Fq "nypm4tidal_bg.wasm?v=$asset_version" "$DATA_DIR/body"
+for query in "" "?v=previous" "?v=$asset_version"; do
+  curl -fsSI -m 10 "http://127.0.0.1:$PORT/nypm4tidal_bg.wasm$query" >"$DATA_DIR/headers"
+  if [ "$query" = "?v=$asset_version" ]; then
+    grep -iq '^cache-control: .*immutable' "$DATA_DIR/headers"
+  else
+    grep -iq '^cache-control: no-cache' "$DATA_DIR/headers"
+  fi
+done
+echo "ok: shell versions and WASM cache headers"
 check "embedded css" "/styles.css" 200
 check "embedded wasm" "/nypm4tidal_bg.wasm" 200
 check "video player library" "/vendor/shaka-player.compiled.js" 200

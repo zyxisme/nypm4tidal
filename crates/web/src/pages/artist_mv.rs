@@ -46,7 +46,7 @@ pub fn ArtistMvPage() -> impl IntoView {
         spawn_local(async move {
             match api::fetch_artist_mvs(id, 0, 100).await {
                 Ok((list, more)) => {
-                    if seq.get_untracked() != request_seq {
+                    if seq.try_get_untracked() != Some(request_seq) {
                         return;
                     }
                     mvs.set(list);
@@ -54,7 +54,7 @@ pub fn ArtistMvPage() -> impl IntoView {
                     loading.set(false);
                 }
                 Err(e) => {
-                    if seq.get_untracked() == request_seq {
+                    if seq.try_get_untracked() == Some(request_seq) {
                         loading.set(false);
                         ctx2.toast(format!("加载 MV 失败：{e}"));
                     }
@@ -78,7 +78,7 @@ pub fn ArtistMvPage() -> impl IntoView {
             spawn_local(async move {
                 match api::fetch_artist_mvs(id, offset, 100).await {
                     Ok((list, more)) => {
-                        if seq.get_untracked() != request_seq {
+                        if seq.try_get_untracked() != Some(request_seq) {
                             return;
                         }
                         mvs.update(|all| all.extend(list));
@@ -86,7 +86,7 @@ pub fn ArtistMvPage() -> impl IntoView {
                         loading.set(false);
                     }
                     Err(e) => {
-                        if seq.get_untracked() == request_seq {
+                        if seq.try_get_untracked() == Some(request_seq) {
                             loading.set(false);
                             ctx2.toast(format!("加载失败：{e}"));
                         }

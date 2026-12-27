@@ -857,6 +857,35 @@ nav .right-part .avatar:hover {
   opacity: 0.7;
   margin-left: 4px;
 }
+.track .track-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-right: 12px;
+}
+.track .track-heading .title {
+  min-width: 0;
+  padding-right: 0;
+}
+.track .track-heading .quality-badge {
+  flex-shrink: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quality-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border: 1px solid var(--color-primary-bg-for-transparent);
+  border-radius: 4px;
+  color: var(--color-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  vertical-align: 2px;
+  white-space: nowrap;
+}
 .track .title-and-artist .artist {
   margin-top: 2px;
   font-size: 13px;
@@ -1366,6 +1395,16 @@ nav .right-part .avatar:hover {
   -webkit-line-clamp: 1;
   overflow: hidden;
   word-break: break-all;
+}
+.player .playing .container .track-info .quality-badge {
+  font-size: 10px;
+  margin-left: 4px;
+  padding: 0 3px;
+  max-width: 100%;
+  box-sizing: border-box;
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .player .playing .container .track-info .artist a {
   cursor: pointer;

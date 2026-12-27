@@ -347,6 +347,18 @@ pub struct Track {
     pub volume_number: Option<i64>,
     #[serde(default)]
     pub audio_quality: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "de_opt_i64",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bit_depth: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "de_opt_i64",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sample_rate: Option<i64>,
     #[serde(default, deserialize_with = "de_vec_default")]
     pub artists: Vec<Artist>,
     #[serde(default)]
@@ -436,6 +448,16 @@ impl Track {
         } else {
             "登录后播放"
         }
+    }
+
+    /// Detailed catalog quality.  The catalog normally exposes the tier only;
+    /// exact bit depth and sample rate are filled in by a playback manifest.
+    pub fn quality_detail(&self) -> String {
+        audio_quality_detail(
+            self.audio_quality.as_deref(),
+            self.bit_depth,
+            self.sample_rate,
+        )
     }
 }
 
@@ -867,6 +889,57 @@ pub fn format_duration(ms: i64) -> String {
     } else {
         format!("{minutes}:{seconds:02}")
     }
+}
+
+/// Only show a resolution supplied by the catalog, stream or download.
+/// Older downloads used short names rather than TIDAL's enum values.
+pub fn audio_quality_detail(
+    value: Option<&str>,
+    bit_depth: Option<i64>,
+    sample_rate: Option<i64>,
+) -> String {
+    let raw = value.unwrap_or_default().trim();
+    let mut parts = Vec::new();
+    if !raw.is_empty() {
+        parts.push(match raw.to_ascii_uppercase().as_str() {
+            "HI_RES_LOSSLESS" | "HI-RES" => "Hi-Res Lossless".to_string(),
+            "LOSSLESS" => "Lossless".to_string(),
+            "HIGH" | "AAC 320K" => "High · AAC 320 kbps".to_string(),
+            "LOW" | "AAC 96K" => "Low · AAC 96 kbps".to_string(),
+            "DOLBY_ATMOS" | "ATMOS" => "Dolby Atmos".to_string(),
+            _ => raw.replace('_', " "),
+        });
+    }
+    if let Some(bits) = bit_depth.filter(|&v| v > 0) {
+        parts.push(format!("{bits} bit"));
+    }
+    if let Some(rate) = sample_rate.filter(|&v| v > 0) {
+        parts.push(format!("{} kHz", rate as f64 / 1000.0));
+    }
+    if parts.is_empty() {
+        "音质未知".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn quality_uses_only_known_resolution() {
+    let track: Track = serde_json::from_str(r#"{"title":"legacy"}"#).unwrap();
+    assert_eq!(track.quality_detail(), "音质未知");
+    assert_eq!(
+        audio_quality_detail(Some("LOSSLESS"), None, None),
+        "Lossless"
+    );
+    assert_eq!(
+        audio_quality_detail(Some("HI_RES_LOSSLESS"), Some(24), Some(96000)),
+        "Hi-Res Lossless · 24 bit · 96 kHz"
+    );
+    assert_eq!(
+        audio_quality_detail(Some("FLAC"), Some(0), Some(44100)),
+        "FLAC · 44.1 kHz"
+    );
 }
 
 pub fn format_track_time(seconds: f64) -> String {

@@ -183,6 +183,8 @@ pub fn track(v: &Value, index: Option<i64>) -> Track {
         track_number: opt_i64(v, "trackNumber"),
         volume_number: opt_i64(v, "volumeNumber"),
         audio_quality: opt_str(v, "audioQuality"),
+        bit_depth: opt_i64(v, "bitDepth"),
+        sample_rate: opt_i64(v, "sampleRate"),
         artists: artists(v),
         album: album_ref(v),
         popularity: opt_i64(v, "popularity"),

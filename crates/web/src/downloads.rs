@@ -1,7 +1,7 @@
 //! Download orchestration: fetch audio + cover + lyrics + metadata and put
 //! everything into the IndexedDB download cache (`cache.rs`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -54,6 +54,7 @@ thread_local! {
     /// Identifies this tab. Persisted tasks carry it so another tab can tell
     /// whether the owner is still running.
     static TAB_ID: RefCell<String> = RefCell::new(String::new());
+    static CLEAR_EPOCH: Cell<u64> = const { Cell::new(0) };
     /// Abort handles of running downloads, by song id.
     static RUNNING: RefCell<HashMap<i64, web_sys::AbortController>> = RefCell::new(HashMap::new());
 }
@@ -201,7 +202,7 @@ async fn fetch_audio(
 
 /// Classify a rejected fetch as a cancellation when the abort signal fired.
 fn fetch_error(e: JsValue, signal: Option<&web_sys::AbortSignal>) -> DownloadError {
-    if signal.is_some_and(|s| s.aborted()) {
+    if signal.as_ref().is_some_and(|s| s.aborted()) {
         DownloadError::Cancelled
     } else {
         DownloadError::Other(format!("网络错误: {e:?}"))
@@ -258,7 +259,10 @@ async fn lookup_meta(ctx: &AppCtx, song_id: i64) -> Option<shared::Track> {
 }
 
 async fn has_download(song_id: i64) -> bool {
-    matches!(cache::get_meta(song_id).await, Ok(Some(_)))
+    matches!(
+        (cache::get_meta(song_id).await, cache::get_audio(song_id).await),
+        (Ok(Some(_)), Ok(Some(bytes))) if !bytes.is_empty()
+    )
 }
 
 /// Update the in-memory task list and mirror the change to IndexedDB so the
@@ -292,39 +296,28 @@ fn remove_running(song_id: i64) {
 /// Run one download to completion, mirroring state into `download_tasks`.
 /// Returns the error instead of toasting so batch callers can aggregate.
 pub async fn download_song(ctx: &AppCtx, song_id: i64) -> Result<(), DownloadError> {
-    // Never redo finished downloads.
-    if has_download(song_id).await {
-        return Ok(());
-    }
     let tasks = ctx.download_tasks;
     let task_id = next_task_id();
     let owner = tab_id();
 
-    let abort = web_sys::AbortController::new().ok();
-    RUNNING.with(|map| {
-        if let Some(abort) = &abort {
-            map.borrow_mut().insert(song_id, abort.clone());
-        }
-    });
-
+    let abort = web_sys::AbortController::new()
+        .map_err(|_| DownloadError::Other("浏览器无法创建下载任务".into()))?;
+    // Reserve the song before the first await so two rapid clicks cannot
+    // replace one another's cancellation handle.
+    RUNNING.with(|map| map.borrow_mut().insert(song_id, abort.clone()));
+    if has_download(song_id).await {
+        remove_running(song_id);
+        return Ok(());
+    }
     let track_hint = lookup_meta(ctx, song_id).await;
+    if abort.signal().aborted() {
+        remove_running(song_id);
+        return Err(DownloadError::Cancelled);
+    }
     let (name, artists) = track_hint
         .as_ref()
         .map(|t| (t.name.clone(), t.artist_names()))
         .unwrap_or_else(|| ("正在获取歌曲信息…".to_string(), String::new()));
-
-    tasks.update(|list| {
-        list.retain(|t| t.song_id != song_id);
-        list.push(DownloadTask {
-            id: task_id,
-            name: name.clone(),
-            artists: artists.clone(),
-            song_id,
-            progress: 5,
-            audio_started: false,
-            error: None,
-        });
-    });
     let initial = DownloadTask {
         id: task_id,
         song_id,
@@ -334,19 +327,18 @@ pub async fn download_song(ctx: &AppCtx, song_id: i64) -> Result<(), DownloadErr
         audio_started: false,
         error: None,
     };
+    tasks.update(|list| {
+        list.retain(|t| t.song_id != song_id);
+        list.push(initial.clone());
+    });
     let _ = cache::put_task(&initial.to_persisted(&owner)).await;
 
-    let result = perform_download(
-        ctx,
-        song_id,
-        task_id,
-        &name,
-        &artists,
-        track_hint,
-        abort.as_ref(),
-        &owner,
-    )
-    .await;
+    let result = perform_download(ctx, song_id, task_id, &name, &artists, track_hint, &abort).await;
+    let result = if abort.signal().aborted() && result.is_err() {
+        Err(DownloadError::Cancelled)
+    } else {
+        result
+    };
     remove_running(song_id);
     match &result {
         Ok(()) => {
@@ -392,15 +384,20 @@ async fn perform_download(
     name: &str,
     artists: &str,
     track_hint: Option<shared::Track>,
-    abort: Option<&web_sys::AbortController>,
-    _owner: &str,
+    abort: &web_sys::AbortController,
 ) -> Result<(), DownloadError> {
-    let signal = abort.map(|a| a.signal());
+    let signal = abort.signal();
+    if signal.aborted() {
+        return Err(DownloadError::Cancelled);
+    }
     let quality = ctx.settings.get_untracked().download_quality.clone();
     let playback = match api::fetch_playback(song_id, &quality).await {
         Ok(playback) => playback,
         Err(e) => return Err(DownloadError::Other(e)),
     };
+    if signal.aborted() {
+        return Err(DownloadError::Cancelled);
+    }
 
     sync_task(ctx, task_id, true, |t| t.audio_started = true);
 
@@ -411,7 +408,7 @@ async fn perform_download(
     // Chromium (including Chrome 99).  The UI only displays integer percentages,
     // so coalesce callbacks that would draw the same value.
     let mut last_progress = 5u8;
-    let audio = fetch_audio(&playback, signal.as_ref(), |fraction| {
+    let audio = fetch_audio(&playback, Some(&signal), |fraction| {
         // Audio dominates the download: map progress to 10–80 %.
         let percent = 10.0 + (fraction.clamp(0.0, 1.0) * 70.0).min(70.0);
         let percent = percent as u8;
@@ -425,6 +422,9 @@ async fn perform_download(
     if audio_len == 0 {
         return Err(DownloadError::Other("下载到空文件".to_string()));
     }
+    if signal.aborted() {
+        return Err(DownloadError::Cancelled);
+    }
     sync_task(ctx, task_id, true, |t| t.progress = 80);
 
     // 2. Side resources. None of these is fatal: a song whose cover could
@@ -435,6 +435,9 @@ async fn perform_download(
         .await
         .ok()
         .filter(|p| p.lrc.is_some());
+    if signal.aborted() {
+        return Err(DownloadError::Cancelled);
+    }
     let album_id = track.album_id();
     let album_info = fetch_album_info(album_id).await;
 
@@ -445,17 +448,20 @@ async fn perform_download(
         let mut bytes = if full.is_empty() {
             None
         } else {
-            fetch_optional(&full, signal.as_ref()).await
+            fetch_optional(&full, Some(&signal)).await
         };
         if bytes.is_none() {
             let thumb = track.cover(640);
             if !thumb.is_empty() {
-                bytes = fetch_optional(&thumb, signal.as_ref()).await;
+                bytes = fetch_optional(&thumb, Some(&signal)).await;
             }
         }
         bytes
     };
-    download_artist_images(&track, signal.as_ref()).await;
+    download_artist_images(&track, Some(&signal)).await;
+    if signal.aborted() {
+        return Err(DownloadError::Cancelled);
+    }
     sync_task(ctx, task_id, true, |t| t.progress = 95);
 
     // 3. Commit everything to IDB. Downloads never expire and are never
@@ -474,9 +480,9 @@ async fn perform_download(
         },
         album: track.album_name(),
         album_id,
-        quality: playback.quality_label(),
-        bit_depth: playback.bit_depth.map(|b| b as u32),
-        sample_rate: playback.sample_rate.map(|s| s as u32),
+        quality: playback.audio_quality.clone(),
+        bit_depth: playback.bit_depth.and_then(|v| u32::try_from(v).ok()),
+        sample_rate: playback.sample_rate.and_then(|v| u32::try_from(v).ok()),
         size: audio_len,
         format: playback.format().to_uppercase(),
         downloaded_at: api::now_ms(),
@@ -484,19 +490,19 @@ async fn perform_download(
         track,
         album_info,
     };
-    if let Err(e) = cache::put_audio(song_id, &audio).await {
+    if let Err(e) = cache::put_download(&audio, &meta, Some(&signal)).await {
         return Err(DownloadError::Other(format!("写入下载缓存失败：{e}")));
     }
-    if let Err(e) = cache::put_meta(&meta).await {
-        return Err(DownloadError::Other(format!("写入下载缓存失败：{e}")));
-    }
-    if let Some(json) = lyric_payload
-        .as_ref()
-        .and_then(|p| serde_json::to_value(p).ok())
+    if !signal.aborted()
+        && let Some(json) = lyric_payload
+            .as_ref()
+            .and_then(|p| serde_json::to_value(p).ok())
     {
         let _ = cache::put_lyric(song_id, &json).await;
     }
-    if let Some(bytes) = cover_bytes {
+    if !signal.aborted()
+        && let Some(bytes) = cover_bytes
+    {
         let _ = cache::put_cover(album_id, &bytes).await;
     }
     Ok(())
@@ -591,7 +597,7 @@ pub async fn run_download(ctx: &AppCtx, song_id: i64) -> DownloadOutcome {
         list.iter()
             .any(|t| t.song_id == song_id && t.error.is_none())
     });
-    if running_here {
+    if running_here || RUNNING.with(|m| m.borrow().contains_key(&song_id)) {
         ctx.toast("该歌曲正在下载中");
         return DownloadOutcome::Busy;
     }
@@ -599,11 +605,7 @@ pub async fn run_download(ctx: &AppCtx, song_id: i64) -> DownloadOutcome {
         return DownloadOutcome::Skipped;
     }
     match download_song(ctx, song_id).await {
-        Ok(()) => {
-            COVER_MISS.with(|m| m.borrow_mut().clear());
-            ctx.refresh_downloaded_ids();
-            DownloadOutcome::Downloaded
-        }
+        Ok(()) => DownloadOutcome::Downloaded,
         Err(DownloadError::Cancelled) => DownloadOutcome::Busy,
         Err(e) => DownloadOutcome::Failed(e.to_string()),
     }
@@ -712,9 +714,13 @@ pub async fn download_many(
     ids: &[i64],
     mut on_one: impl FnMut(usize, usize, i64, &DownloadOutcome),
 ) -> Vec<DownloadOutcome> {
+    let epoch = CLEAR_EPOCH.with(Cell::get);
     let total = ids.len();
     let mut outcomes = Vec::with_capacity(total);
     for (index, id) in ids.iter().enumerate() {
+        if CLEAR_EPOCH.with(Cell::get) != epoch {
+            break;
+        }
         let outcome = run_download(ctx, *id).await;
         on_one(index + 1, total, *id, &outcome);
         outcomes.push(outcome);
@@ -759,6 +765,14 @@ pub fn batch_summary(outcomes: &[DownloadOutcome]) -> String {
 pub fn remove_downloads(ctx: &AppCtx, song_ids: Vec<i64>) {
     let ctx = *ctx;
     leptos::task::spawn_local(async move {
+        RUNNING.with(|map| {
+            let map = map.borrow();
+            for id in &song_ids {
+                if let Some(controller) = map.get(id) {
+                    controller.abort();
+                }
+            }
+        });
         let mut metas: Vec<cache::SongMeta> = Vec::new();
         for id in &song_ids {
             if let Ok(Some(meta)) = cache::get_meta(*id).await {
@@ -774,36 +788,33 @@ pub fn remove_downloads(ctx: &AppCtx, song_ids: Vec<i64>) {
         }
         // Covers and avatars are shared between songs; only drop the ones no
         // remaining download refers to.
-        let remaining = cache::list_downloads().await.unwrap_or_default();
-        let touched_albums: HashSet<i64> = metas
-            .iter()
-            .map(|m| m.album_id)
-            .filter(|a| *a != 0)
-            .collect();
-        let touched_artists: HashSet<i64> = metas
-            .iter()
-            .flat_map(|m| m.artist_ids.iter().copied())
-            .filter(|a| *a != 0)
-            .collect();
-        for album_id in touched_albums {
-            if remaining.iter().any(|m| m.album_id == album_id) {
-                continue;
+        if let Ok(remaining) = cache::list_downloads().await {
+            let touched_albums: HashSet<i64> = metas
+                .iter()
+                .map(|m| m.album_id)
+                .filter(|a| *a != 0)
+                .collect();
+            let touched_artists: HashSet<i64> = metas
+                .iter()
+                .flat_map(|m| m.artist_ids.iter().copied())
+                .filter(|a| *a != 0)
+                .collect();
+            for album_id in touched_albums {
+                if remaining.iter().any(|m| m.album_id == album_id) {
+                    continue;
+                }
+                let _ = cache::remove_cover(album_id).await;
+                forget_local_cover(album_id);
             }
-            let _ = cache::remove_cover(album_id).await;
-            forget_local_cover(album_id);
-        }
-        for artist_id in touched_artists {
-            if remaining.iter().any(|m| {
-                m.artist_ids.contains(&artist_id) || m.track.artist_ids().contains(&artist_id)
-            }) {
-                continue;
+            for artist_id in touched_artists {
+                if remaining.iter().any(|m| {
+                    m.artist_ids.contains(&artist_id) || m.track.artist_ids().contains(&artist_id)
+                }) {
+                    continue;
+                }
+                let _ = cache::remove_image(&cache::artist_image_key(artist_id)).await;
+                forget_local_artist_image(artist_id);
             }
-            let _ = cache::remove_image(&cache::artist_image_key(artist_id)).await;
-            forget_local_artist_image(artist_id);
-        }
-        // A deleted song must not stay queued as a failed task.
-        for id in &song_ids {
-            let _ = cache::remove_task(*id).await;
         }
         ctx.download_tasks
             .update(|list| list.retain(|t| !song_ids.contains(&t.song_id)));
@@ -837,8 +848,17 @@ pub fn confirm_remove_download(name: &str) -> bool {
 
 /// Delete every downloaded song.
 pub fn clear_downloads(ctx: &AppCtx) {
+    CLEAR_EPOCH.with(|v| v.set(v.get().wrapping_add(1)));
     let ctx = *ctx;
     leptos::task::spawn_local(async move {
+        // Stop every in-flight attempt before clearing the stores.  Otherwise
+        // a slow side-resource request could finish after `clear_all()` and
+        // repopulate the supposedly empty library.
+        RUNNING.with(|map| {
+            for controller in map.borrow().values() {
+                controller.abort();
+            }
+        });
         match cache::clear_all().await {
             Ok(()) => {
                 forget_all_local_images();
@@ -1091,4 +1111,24 @@ async fn confirm_batch(ctx: &AppCtx, ids: &[i64], kind: &str) -> bool {
     web_sys::window()
         .and_then(|w| w.confirm_with_message(&message).ok())
         .unwrap_or(false)
+}
+
+/// Keep the local origin with the resolved list, so even a 503 while online
+/// does not make an offline album depend on a second network request.
+pub(crate) async fn load_album(id: i64) -> Result<(shared::Album, bool), String> {
+    let error = match api::fetch_album(id).await {
+        Ok(album) => return Ok((album, false)),
+        Err(error) => error,
+    };
+    let mut downloads = crate::cache::list_downloads().await?;
+    downloads.retain(|m| m.album_id == id);
+    let mut album = downloads
+        .iter_mut()
+        .find_map(|m| m.album_info.take())
+        .ok_or(error)?;
+    album.songs = downloads.into_iter().map(|m| m.track).collect();
+    album
+        .songs
+        .sort_by_key(|t| (t.disc(), t.track_number.unwrap_or(i64::MAX)));
+    Ok((album, true))
 }

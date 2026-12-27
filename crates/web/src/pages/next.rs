@@ -10,18 +10,20 @@ pub fn NextPage() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
     let current = Memo::new(move |_| ctx.player.get().current.clone());
     let play_next_ids = Memo::new(move |_| ctx.player.get().play_next_list.clone());
-    let upcoming_ids = Memo::new(move |_| {
-        let state = ctx.player.get();
-        let list = state.active_list().to_vec();
-        let idx = state.active_index();
-        list.into_iter()
-            .skip(idx + 1)
-            .take(100)
-            .collect::<Vec<i64>>()
+    let upcoming = Memo::new(move |_| {
+        ctx.player.with(|p| {
+            let list = p.active_list();
+            let current = p.active_index();
+            std::iter::successors(p.next_index(current), |&i| p.next_index(i))
+                .take_while(|&i| i != current)
+                .take(100)
+                .map(|i| (i, list[i]))
+                .collect::<Vec<_>>()
+        })
     });
     let all_ids = Memo::new(move |_| {
         let mut ids = play_next_ids.get();
-        ids.extend(upcoming_ids.get());
+        ids.extend(upcoming.get().into_iter().map(|(_, id)| id));
         ids
     });
     let cache = RwSignal::new(Vec::<Track>::new());
@@ -42,7 +44,7 @@ pub fn NextPage() -> impl IntoView {
             .with(|ids| missing.iter().any(|id| ids.binary_search(id).is_ok()));
         spawn_local(async move {
             let remember = move |tracks: Vec<Track>| {
-                cache.update(|all| {
+                cache.try_update(|all| {
                     for track in tracks {
                         if !all.iter().any(|t| t.id == track.id) {
                             all.push(track);
@@ -68,13 +70,12 @@ pub fn NextPage() -> impl IntoView {
         });
     });
 
-    let tracks_for_ids = move |ids: Vec<i64>, start: usize| -> Vec<Track> {
+    let tracks_for_ids = move |ids: Vec<(usize, i64)>| -> Vec<Track> {
         let known = cache.get();
         ids.into_iter()
-            .enumerate()
             .filter_map(|(index, id)| {
                 let mut track = known.iter().find(|t| t.id == id)?.clone();
-                track.index = Some((start + index) as i64);
+                track.index = Some(index as i64);
                 Some(track)
             })
             .collect()
@@ -102,7 +103,7 @@ pub fn NextPage() -> impl IntoView {
                 if ids.is_empty() {
                     return view! { <div></div> }.into_any();
                 }
-                let tracks = tracks_for_ids(ids, 0);
+                let tracks = tracks_for_ids(ids.into_iter().enumerate().collect());
                 let ctx_clear = ctx.clone();
                 view! {
                     <>
@@ -126,8 +127,7 @@ pub fn NextPage() -> impl IntoView {
 
             <h1>"即将播放"</h1>
             {move || {
-                let ids = upcoming_ids.get();
-                let tracks = tracks_for_ids(ids, ctx.player.with(|p| p.active_index() + 1));
+                let tracks = tracks_for_ids(upcoming.get());
                 view! {
                     <TrackList
                         tracks=tracks

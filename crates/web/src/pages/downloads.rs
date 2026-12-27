@@ -616,7 +616,7 @@ fn TrackRow(
         .collect_view();
     let album = meta.album.clone();
     let duration = meta.duration_human();
-    let quality = meta.quality_label();
+    let quality = meta.quality_detail();
     let format = meta.format.to_uppercase();
     let size = meta.size_human();
     let downloaded_at = meta.downloaded_at_human();

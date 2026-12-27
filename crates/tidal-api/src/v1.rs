@@ -1083,11 +1083,15 @@ mod tests {
         let mut client = isolated_client();
         client.v1_base = format!("http://{}", listener.local_addr().unwrap());
         client.http = reqwest::Client::builder().no_proxy().build().unwrap();
-        client.device.token.store_login(&TokenResponse {
-            access_token: "local-test".into(),
-            refresh_token: Some("local-test".into()),
-            ..Default::default()
-        });
+        client
+            .device
+            .token
+            .store_login(&TokenResponse {
+                access_token: "local-test".into(),
+                refresh_token: Some("local-test".into()),
+                ..Default::default()
+            })
+            .unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let add = client
             .playlist_add_tracks("playlist-1", &[7, 7], Some(2))

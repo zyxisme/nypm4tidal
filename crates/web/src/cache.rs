@@ -96,13 +96,17 @@ impl SongMeta {
         }
     }
 
-    /// `AAC 320k` / `FLAC` / `Hi-Res` style quality label.
-    pub fn quality_label(&self) -> String {
-        if self.quality.is_empty() {
-            self.format.to_uppercase()
+    pub fn quality_detail(&self) -> String {
+        let label = if self.quality.is_empty() {
+            &self.format
         } else {
-            self.quality.clone()
-        }
+            &self.quality
+        };
+        shared::audio_quality_detail(
+            Some(label),
+            self.bit_depth.map(i64::from),
+            self.sample_rate.map(i64::from),
+        )
     }
 
     /// Local date/time of the download, e.g. `2026-12-19 14:03`.
@@ -341,6 +345,80 @@ async fn put_bytes_in(
     Ok(())
 }
 
+fn transaction(
+    db: &web_sys::IdbDatabase,
+    names: &[&str],
+    mode: IdbTransactionMode,
+) -> Result<web_sys::IdbTransaction, String> {
+    let stores = names
+        .iter()
+        .map(|name| JsValue::from_str(name))
+        .collect::<js_sys::Array>();
+    db.transaction_with_str_sequence_and_mode(&stores, mode)
+        .map_err(err)
+}
+
+/// Queue all operations synchronously. A synchronous exception on a later put
+/// does not roll back earlier requests unless we explicitly abort the transaction.
+async fn write_transaction(
+    db: &web_sys::IdbDatabase,
+    names: &[&str],
+    signal: Option<&web_sys::AbortSignal>,
+    queue: impl FnOnce(&web_sys::IdbTransaction) -> Result<(), JsValue>,
+) -> Result<(), String> {
+    if signal.is_some_and(|s| s.aborted()) {
+        return Err("已取消".into());
+    }
+    let tx = transaction(db, names, IdbTransactionMode::Readwrite)?;
+    if let Err(e) = queue(&tx) {
+        let _ = tx.abort();
+        return Err(err(e));
+    }
+    // Unhandled request errors abort the transaction. Success of an individual
+    // request does not guarantee success of the commit (e.g. a quota error).
+    let promise = js_sys::Promise::new(&mut |resolve, reject| {
+        tx.set_oncomplete(Some(&resolve));
+        tx.set_onabort(Some(&reject));
+        tx.set_onerror(Some(&reject));
+    });
+    let pending = tx.clone();
+    let cancel = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+        let _ = pending.abort();
+    });
+    if let Some(signal) = signal {
+        signal.set_onabort(Some(cancel.as_ref().unchecked_ref()));
+    }
+    let result = JsFuture::from(promise).await;
+    if let Some(signal) = signal {
+        signal.set_onabort(None);
+    }
+    result.map(|_| ()).map_err(|_| {
+        tx.error()
+            .map(|e| e.message())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "IndexedDB 事务已中止".into())
+    })
+}
+
+/// A song is only complete once the audio and metadata commit together.
+pub async fn put_download(
+    audio: &[u8],
+    meta: &SongMeta,
+    signal: Option<&web_sys::AbortSignal>,
+) -> Result<(), String> {
+    let json = serde_json::to_string(meta).map_err(|e| e.to_string())?;
+    let db = open_db().await?;
+    let key = JsValue::from_str(&meta.id.to_string());
+    write_transaction(&db, &[STORE_AUDIO, STORE_META], signal, |tx| {
+        tx.object_store(STORE_AUDIO)?
+            .put_with_key(&js_sys::Uint8Array::from(audio), &key)?;
+        tx.object_store(STORE_META)?
+            .put_with_key(&JsValue::from_str(&json), &key)?;
+        Ok(())
+    })
+    .await
+}
+
 async fn put_json_in<T: Serialize>(
     db: &web_sys::IdbDatabase,
     store: &str,
@@ -385,30 +463,11 @@ async fn delete_key_in(db: &web_sys::IdbDatabase, store: &str, key: &str) -> Res
     Ok(())
 }
 
-async fn clear_store(db: &web_sys::IdbDatabase, store: &str) -> Result<(), String> {
-    let tx = tx_for(db, store, IdbTransactionMode::Readwrite)?;
-    let os = tx.object_store(store).map_err(err)?;
-    let request = os.clear().map_err(err)?;
-    await_request(request).await?;
-    Ok(())
-}
-
 // ---------- typed accessors ----------
 
 pub async fn get_audio(id: i64) -> Result<Option<Vec<u8>>, String> {
     let db = open_db().await?;
     get_bytes_in(&db, STORE_AUDIO, &id.to_string()).await
-}
-
-pub async fn put_audio(id: i64, bytes: &[u8]) -> Result<(), String> {
-    let db = open_db().await?;
-    put_bytes_in(
-        &db,
-        STORE_AUDIO,
-        &id.to_string(),
-        js_sys::Uint8Array::from(bytes),
-    )
-    .await
 }
 
 pub async fn get_lyric(id: i64) -> Result<Option<serde_json::Value>, String> {
@@ -452,18 +511,36 @@ pub async fn get_meta(id: i64) -> Result<Option<SongMeta>, String> {
     Ok(meta)
 }
 
-pub async fn put_meta(meta: &SongMeta) -> Result<(), String> {
-    let db = open_db().await?;
-    put_json_in(&db, STORE_META, &meta.id.to_string(), meta).await
-}
-
 /// All download records sorted by completion time (oldest first).
 pub async fn list_downloads() -> Result<Vec<SongMeta>, String> {
     let db = open_db().await?;
-    let tx = tx_for(&db, STORE_META, IdbTransactionMode::Readonly)?;
-    let os = tx.object_store(STORE_META).map_err(err)?;
-    let request = os.get_all().map_err(err)?;
-    let value = await_request(request).await?;
+    // One consistent snapshot. Only read the audio keys, not a library's
+    // worth of large audio buffers, when refreshing the download grid.
+    let tx = transaction(
+        &db,
+        &[STORE_META, STORE_AUDIO],
+        IdbTransactionMode::Readonly,
+    )?;
+    let meta = tx
+        .object_store(STORE_META)
+        .map_err(err)?
+        .get_all()
+        .map_err(err)?;
+    let audio = tx
+        .object_store(STORE_AUDIO)
+        .map_err(err)?
+        .get_all_keys()
+        .map_err(err)?;
+    let reads = js_sys::Array::of2(&request_promise(&meta), &request_promise(&audio));
+    let results = JsFuture::from(js_sys::Promise::all(&reads))
+        .await
+        .map_err(err)?;
+    let results = js_sys::Array::from(&results);
+    let value = results.get(0);
+    let keys = js_sys::Array::from(&results.get(1))
+        .iter()
+        .filter_map(|v| v.as_string())
+        .collect::<std::collections::HashSet<_>>();
     let array: js_sys::Array = value
         .dyn_into()
         .map_err(|_| "缓存数据格式错误".to_string())?;
@@ -472,7 +549,10 @@ pub async fn list_downloads() -> Result<Vec<SongMeta>, String> {
         let Some(json) = item.as_string() else {
             continue;
         };
-        if let Ok(mut meta) = serde_json::from_str::<SongMeta>(&json) {
+        if let Ok(mut meta) = serde_json::from_str::<SongMeta>(&json)
+            && meta.size > 0
+            && keys.contains(&meta.id.to_string())
+        {
             normalize_meta(&mut meta);
             list.push(meta);
         }
@@ -485,6 +565,11 @@ pub async fn list_downloads() -> Result<Vec<SongMeta>, String> {
 fn normalize_meta(meta: &mut SongMeta) {
     // Early records predate the nested track. Rebuild it for the local
     // library and the player without replacing the user's stored metadata.
+    if !meta.quality.is_empty() {
+        meta.track.audio_quality = Some(meta.quality.clone());
+    }
+    meta.track.bit_depth = meta.bit_depth.map(i64::from);
+    meta.track.sample_rate = meta.sample_rate.map(i64::from);
     if meta.track.id == 0 {
         meta.track.id = meta.id;
     }
@@ -527,11 +612,15 @@ fn normalize_meta(meta: &mut SongMeta) {
 /// Remove audio, metadata and lyrics for one song.
 pub async fn remove_download(id: i64) -> Result<(), String> {
     let db = open_db().await?;
-    let key = id.to_string();
-    delete_key_in(&db, STORE_AUDIO, &key).await?;
-    delete_key_in(&db, STORE_META, &key).await?;
-    delete_key_in(&db, STORE_LYRICS, &key).await?;
-    Ok(())
+    let key = JsValue::from_str(&id.to_string());
+    let stores = [STORE_AUDIO, STORE_META, STORE_LYRICS, STORE_TASKS];
+    write_transaction(&db, &stores, None, |tx| {
+        for store in stores {
+            tx.object_store(store)?.delete(&key)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 pub async fn remove_cover(album_id: i64) -> Result<(), String> {
@@ -542,9 +631,13 @@ pub async fn remove_cover(album_id: i64) -> Result<(), String> {
 /// Delete every download (audio, meta, lyrics, covers).
 pub async fn clear_all() -> Result<(), String> {
     let db = open_db().await?;
-    for store in ALL_STORES {
-        clear_store(&db, store).await?;
-    }
+    write_transaction(&db, &ALL_STORES, None, |tx| {
+        for store in ALL_STORES {
+            tx.object_store(store)?.clear()?;
+        }
+        Ok(())
+    })
+    .await?;
     close_db();
     Ok(())
 }

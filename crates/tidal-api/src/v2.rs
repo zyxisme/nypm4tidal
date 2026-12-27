@@ -295,15 +295,15 @@ mod tests {
             refresh_token: Some("test".into()),
             ..Default::default()
         };
-        let old = client.official.store_login(&token);
-        client.official.clear();
+        let old = client.official.store_login(&token).unwrap();
+        client.official.clear().unwrap();
         assert!(
             !client
                 .official
                 .update_stored(old, |_| panic!("stale profile"))
         );
         assert!(client.store.session(SlotKind::Official).is_none());
-        let new = client.official.store_login(&token);
+        let new = client.official.store_login(&token).unwrap();
         assert!(
             !client
                 .official
@@ -311,7 +311,8 @@ mod tests {
         );
         client
             .official
-            .clear_if_current(old, || panic!("stale logout"));
+            .clear_if_current(old, || panic!("stale logout"))
+            .unwrap();
         assert!(client.official.update_stored(new, |s| s.user_id = Some(9)));
         assert_eq!(
             client.store.session(SlotKind::Official).unwrap().user_id,

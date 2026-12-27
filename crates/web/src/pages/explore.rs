@@ -23,9 +23,8 @@ pub fn ExplorePage() -> impl IntoView {
     let navigate = use_navigate();
     let category = Memo::new(move |_| category_path(query.get().get("category")));
     let playlists = RwSignal::new(Vec::<Playlist>::new());
-    let has_more = RwSignal::new(false);
+    let next = RwSignal::new(None::<api::CategoryCursor>);
     let loading_more = RwSignal::new(false);
-    let offset = RwSignal::new(0usize);
     let show_cat_options = RwSignal::new(false);
     let request_seq = RwSignal::new(0u64);
 
@@ -36,20 +35,21 @@ pub fn ExplorePage() -> impl IntoView {
         let seq = request_seq.get_untracked() + 1;
         request_seq.set(seq);
         playlists.set(Vec::new());
-        offset.set(0);
-        has_more.set(false);
+        next.set(None);
         loading_more.set(true);
         spawn_local(async move {
-            let result = api::fetch_top_playlists(&cat, 0, 50).await;
-            if request_seq.get_untracked() != seq {
+            let result = api::fetch_top_playlists(&cat, Default::default(), 50).await;
+            // The page owner can be disposed while the request is in flight.
+            // Reading a disposed signal panics in WASM, so treat that as a
+            // stale response just like a newer request.
+            if request_seq.try_get_untracked() != Some(seq) {
                 return;
             }
             loading_more.set(false);
             match result {
                 Ok((list, more)) => {
-                    offset.set(list.len());
                     playlists.set(list);
-                    has_more.set(more);
+                    next.set(more);
                 }
                 Err(e) => {
                     ctx.toast(format!("加载歌单失败：{e}"));
@@ -64,21 +64,26 @@ pub fn ExplorePage() -> impl IntoView {
                 return;
             }
             let cat = category.get_untracked();
-            let off = offset.get_untracked();
+            let Some(off) = next.get_untracked() else {
+                return;
+            };
             let seq = request_seq.get_untracked();
             let ctx = ctx.clone();
             loading_more.set(true);
             spawn_local(async move {
-                let result = api::fetch_top_playlists(&cat, off as u32, 50).await;
-                if request_seq.get_untracked() != seq {
+                let result = api::fetch_top_playlists(&cat, off, 50).await;
+                if request_seq.try_get_untracked() != Some(seq) {
                     return;
                 }
                 loading_more.set(false);
                 match result {
                     Ok((list, more)) => {
-                        offset.update(|offset| *offset += list.len());
-                        playlists.update(|all| all.extend(list));
-                        has_more.set(more);
+                        playlists.update(|all| {
+                            let mut seen: std::collections::HashSet<_> =
+                                all.iter().map(|p| p.id.clone()).collect();
+                            all.extend(list.into_iter().filter(|p| seen.insert(p.id.clone())));
+                        });
+                        next.set(more);
                     }
                     Err(e) => ctx.toast(format!("加载更多失败：{e}")),
                 }
@@ -200,7 +205,7 @@ pub fn ExplorePage() -> impl IntoView {
                 }}
             </div>
 
-            <Show when=move || has_more.get()>
+            <Show when=move || next.get().is_some()>
                 <div class="load-more">
                     <button class="button-two-tone grey" disabled=move || loading_more.get() on:click=load_more.clone()>
                         {move || if loading_more.get() { "加载中..." } else { "加载更多" }}
