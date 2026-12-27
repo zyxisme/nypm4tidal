@@ -41,7 +41,7 @@ fn TaskRow(ctx: AppCtx, task: downloads::DownloadTask) -> impl IntoView {
     view! {
         <div class="download-task-row" class:failed=failed>
             <div class="status-icon">
-                <Show when=move || running fallback=|| view! { <Icon name="x" /> }>
+                <Show when=move || running fallback=|| view! { <Icon name="x" text="失败" /> }>
                     <span class="spinner"></span>
                 </Show>
             </div>
@@ -63,7 +63,7 @@ fn TaskRow(ctx: AppCtx, task: downloads::DownloadTask) -> impl IntoView {
                     </button>
                 </Show>
                 <button title=move || if failed { "移除" } else { "取消下载" } on:click=move |_| downloads::cancel_download(&ctx, song_id)>
-                    <Icon name="x" />
+                    <Icon name="x" text=if failed { "移除" } else { "取消" } />
                 </button>
             </div>
         </div>
@@ -122,6 +122,7 @@ fn play_songs(ctx: &AppCtx, songs: &[Song]) {
 
 #[component]
 fn GroupArtwork(group: Group, artist: bool) -> impl IntoView {
+    let text_only = expect_context::<AppCtx>().text_only;
     let id = group.key.parse().unwrap_or(0);
     let mut image = group.image;
     let (src, on_error) = if artist {
@@ -145,7 +146,7 @@ fn GroupArtwork(group: Group, artist: bool) -> impl IntoView {
         <span class="cover" class:artist=artist>
             <span class="cover-container">
                 <span class="cover-shade"></span>
-                <img src=move || src.get() on:error=on_error on:load=crate::util::sync_cover_shadow loading="lazy" alt="" />
+                <img src=move || (!text_only.get()).then(|| src.get()) on:error=on_error on:load=crate::util::sync_cover_shadow loading="lazy" alt="" />
                 <span class="shadow"></span>
             </span>
         </span>
@@ -421,7 +422,7 @@ pub fn DownloadsPage() -> impl IntoView {
                         disabled=move || visible.with(Vec::is_empty)
                         on:click=play_all
                     >
-                        <Icon name="play" />"播放全部"
+                        <Icon name="play" text="" />"播放全部"
                     </button>
                     <button class="button-two-tone grey" on:click=toggle_selecting
                         disabled=move || !selecting.get() && visible.with(Vec::is_empty)>
@@ -692,7 +693,7 @@ fn TrackRow(
                 let cover = downloads::local_cover_source(meta.album_id, track.cover_or_default(224));
                 view! {
                     <A href=album_path.clone()>
-                        <img src=move || cover.get() on:error=crate::util::cover_error loading="lazy"
+                        <img src=move || (!ctx.text_only.get()).then(|| cover.get()) on:error=crate::util::cover_error loading="lazy"
                             class:hover=move || hover.get() alt="" />
                     </A>
                 }.into_any()
@@ -717,7 +718,7 @@ fn TrackRow(
                     title=move || if is_liked.get() { "取消喜欢" } else { "喜欢" }
                     on:click=like_click
                 >
-                    <Show when=move || hover.get() && !is_liked.get()>
+                    <Show when=move || (ctx.text_only.get() || hover.get()) && !is_liked.get()>
                         <Icon name="heart" />
                     </Show>
                     <Show when=move || is_liked.get()>
@@ -725,7 +726,7 @@ fn TrackRow(
                     </Show>
                 </button>
                 <button title="删除下载" class="remove" on:click=remove_click>
-                    <Icon name="x" />
+                    <Icon name="x" text="删除" />
                 </button>
             </div>
             <div class="time">{duration}</div>

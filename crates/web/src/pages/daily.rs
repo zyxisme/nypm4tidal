@@ -58,7 +58,7 @@ pub fn DailyPage() -> impl IntoView {
                         <div class="subtitle">"根据你的听歌口味生成的专属 Mix · 每天更新"</div>
                         <div class="buttons">
                             <button class="button-two-tone grey" on:click=move |_| player::play_daily(&ctx_play)>
-                                <Icon name="play" />"播放"
+                                <Icon name="play" text="" />"播放"
                             </button>
                         </div>
                     </div>

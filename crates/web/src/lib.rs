@@ -104,7 +104,7 @@ fn app(state: Result<shared::preferences::ClientState, String>) -> impl IntoView
                             }
                         }
                     }
-                    if pathname.starts_with("/mv") {
+                    if pathname.starts_with("/mv") && !ctx_keyboard.text_only.get_untracked() {
                         return;
                     }
                     ev.prevent_default();

@@ -354,7 +354,7 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                         view! {
                             <div class="user-info">
                                 <h1>
-                                    <img class="avatar" src=avatar on:error=crate::util::avatar_error loading="lazy" alt="" />
+                                    <img class="avatar" src=ctx.artwork(avatar) on:error=crate::util::avatar_error loading="lazy" alt="" />
                                     {format!("{nickname}喜欢的音乐")}
                                 </h1>
                                 <div class="search-box-likepage" on:click=move |_| search_open.set(true)>
@@ -418,7 +418,7 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                     })}
                                     <div class="buttons">
                                         <button class="button-two-tone blue" on:click=play_playlist.clone()>
-                                            <Icon name="play" />"播放"
+                                            <Icon name="play" text="" />"播放"
                                         </button>
                                         {if show_subscribe {
                                             view! {
@@ -427,7 +427,7 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                                     style=if subscribed { "color: var(--color-primary); background: var(--color-secondary-bg); width:38px; padding:8px 0;" } else { "width:38px; padding:8px 0;" }
                                                     on:click=toggle_sub.clone()
                                                 >
-                                                    <Icon name=if subscribed { "heart-solid" } else { "heart" } />
+                                                    <Icon name=if subscribed { "heart-solid" } else { "heart" } text=if subscribed { "已收藏" } else { "收藏" } />
                                                 </button>
                                             }.into_any()
                                         } else {

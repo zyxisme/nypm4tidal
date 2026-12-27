@@ -52,8 +52,8 @@ pub fn category_enabled_by_default(category: &PlaylistCategory) -> bool {
 
 fn resolved_appearance(settings: &Settings) -> &'static str {
     match settings.appearance.as_str() {
-        "light" => "light",
-        "dark" => "dark",
+        "light" | "text-light" => "light",
+        "dark" | "text-dark" => "dark",
         _ => {
             let prefers_dark = web_sys::window()
                 .and_then(|w| w.match_media(DARK_MEDIA_QUERY).ok().flatten())
@@ -71,14 +71,20 @@ pub fn apply_theme(settings: &Settings) {
     let Some(document) = window.document() else {
         return;
     };
-    let dark = resolved_appearance(settings) == "dark";
+    let theme = resolved_appearance(settings);
+    let dark = theme == "dark";
+    let text_only = settings.text_only();
+    if let Some(root) = document.document_element() {
+        let _ = root.set_attribute("data-theme", theme);
+        let _ = root.toggle_attribute_with_force("data-text-only", text_only);
+    }
     if let Some(body) = document.body() {
-        let _ = body.set_attribute("data-theme", if dark { "dark" } else { "light" });
-        if let Some(root) = document.document_element() {
-            let _ = root.set_attribute("data-theme", if dark { "dark" } else { "light" });
-        }
-        let (primary, primary_bg, primary_bg_t, primary_gradient) =
-            theme_preset(&settings.theme_color, dark);
+        let _ = body.set_attribute("data-theme", theme);
+        let (primary, primary_bg, primary_bg_t, primary_gradient) = if text_only {
+            ("var(--ink)", "var(--paper)", "var(--paper)", "var(--ink)")
+        } else {
+            theme_preset(&settings.theme_color, dark)
+        };
         let style = body.style();
         let _ = style.set_property("--color-primary", primary);
         let _ = style.set_property("--color-primary-bg", primary_bg);
@@ -92,7 +98,12 @@ pub fn apply_theme(settings: &Settings) {
         .ok()
         .flatten()
     {
-        let _ = meta.set_attribute("content", if dark { "#222" } else { "#fff" });
+        let color = match (dark, text_only) {
+            (false, _) => "#fff",
+            (true, true) => "#000",
+            (true, false) => "#222",
+        };
+        let _ = meta.set_attribute("content", color);
     }
 }
 
@@ -223,6 +234,7 @@ pub struct AppCtx {
     pub session_epoch: RwSignal<u64>,
     pub player: RwSignal<PlayerUi>,
     pub settings: RwSignal<Settings>,
+    pub text_only: Memo<bool>,
     pub toasts: RwSignal<Vec<ToastItem>>,
     pub liked: RwSignal<LikedState>,
     pub liked_ready: RwSignal<bool>,
@@ -247,13 +259,15 @@ static TOAST_SEQ: AtomicU64 = AtomicU64::new(1);
 
 impl AppCtx {
     pub fn new(state: shared::preferences::ClientState) -> Self {
+        let settings = RwSignal::new(state.settings);
         Self {
             user: RwSignal::new(None),
             account: RwSignal::new(None),
             account_ready: RwSignal::new(false),
             session_epoch: RwSignal::new(0),
             player: RwSignal::new(state.player),
-            settings: RwSignal::new(state.settings),
+            settings,
+            text_only: Memo::new(move |_| settings.with(Settings::text_only)),
             toasts: RwSignal::new(Vec::new()),
             liked: RwSignal::new(LikedState::default()),
             liked_ready: RwSignal::new(false),
@@ -270,6 +284,11 @@ impl AppCtx {
             download_tasks: RwSignal::new(Vec::new()),
             downloaded_ids: RwSignal::new(Vec::new()),
         }
+    }
+
+    /// Remove the src entirely, rather than requesting images hidden by CSS.
+    pub fn artwork(self, url: String) -> impl Fn() -> Option<String> {
+        move || (!self.text_only.get()).then(|| url.clone())
     }
 
     /// True when the song's audio is stored locally in IndexedDB.

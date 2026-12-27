@@ -171,13 +171,17 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn text_only(&self) -> bool {
+        matches!(self.appearance.as_str(), "text-light" | "text-dark")
+    }
+
     pub fn is_valid(&self) -> bool {
         let quality = |s: &str| matches!(s, "low" | "high" | "lossless" | "hires");
         quality(&self.music_quality)
             && quality(&self.download_quality)
             && matches!(self.playlist_filter.as_str(), "all" | "mine" | "liked")
             && matches!(self.lang.as_str(), "zh-CN" | "zh-TW" | "en" | "tr")
-            && matches!(self.appearance.as_str(), "auto" | "light" | "dark")
+            && (self.text_only() || matches!(self.appearance.as_str(), "auto" | "light" | "dark"))
             && matches!(
                 self.theme_color.as_str(),
                 "default" | "ocean" | "sunset" | "forest"

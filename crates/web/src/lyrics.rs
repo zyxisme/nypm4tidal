@@ -82,12 +82,23 @@ pub fn LyricsPage() -> impl IntoView {
     let current_track = Memo::new(move |_| ctx.player.get().current.clone());
     let bg_gradient = RwSignal::new(String::new());
     let bg_token = RwSignal::new(0u64);
+    let background = Memo::new(move |_| {
+        ctx.settings.with(|s| {
+            if s.text_only() {
+                "off".to_owned()
+            } else {
+                s.lyrics_background.clone()
+            }
+        })
+    });
 
     // Cover-derived gradient for the "on" lyrics background (upstream uses
     // Vibrant's DarkMuted palette).
     Effect::new(move |_| {
-        let mode = ctx.settings.get().lyrics_background;
+        let mode = background.get();
         let track = current_track.get();
+        let token = bg_token.get_untracked() + 1;
+        bg_token.set(token);
         if mode != "on" {
             bg_gradient.set(String::new());
             return;
@@ -99,8 +110,6 @@ pub fn LyricsPage() -> impl IntoView {
         let id = track.id;
         bg_gradient.set(format!("background:{};", gradient_for(Some(&track))));
         let cover = track.cover_or_default(256);
-        let token = bg_token.get_untracked() + 1;
-        bg_token.set(token);
         spawn_local(async move {
             if let Some(palette) = crate::util::cover_palette(&cover).await {
                 let still = current_track.get_untracked().map(|t| t.id).unwrap_or(0) == id;
@@ -244,7 +253,7 @@ pub fn LyricsPage() -> impl IntoView {
             class:lyrics-hidden=move || !ctx.show_lyrics.get()
             class:cover-only=move || !visible.get()
             data-theme=move || {
-                if ctx.settings.get().lyrics_background == "on" {
+                if background.get() == "on" {
                     "dark"
                 } else {
                     "auto"
@@ -252,7 +261,7 @@ pub fn LyricsPage() -> impl IntoView {
             }
         >
             {move || {
-                let mode = ctx.settings.get().lyrics_background;
+                let mode = background.get();
                 match mode.as_str() {
                     "blur" | "dynamic" => {
                         let img = bg_image_url.get();
@@ -287,11 +296,10 @@ pub fn LyricsPage() -> impl IntoView {
                     let settings = ctx.settings.get();
                     let track_id = track.id;
                     let title = track.name.clone();
-                    let cover = crate::downloads::local_cover_source(
+                    let cover = (!settings.text_only()).then(|| crate::downloads::local_cover_source(
                         track.album_id(),
                         track.cover_or_default(1024),
-                    );
-                    let cover = move || cover.get();
+                    ));
                     let artist = track.artist_refs().first().cloned();
                     let album = track.album_ref().cloned();
                     let liked = Memo::new({
@@ -355,12 +363,14 @@ pub fn LyricsPage() -> impl IntoView {
                             <Show when=move || show_lyrics_time>
                                 <div class="date">{move || date.get()}</div>
                             </Show>
-                            <div class="cover">
-                                <div class="cover-container">
-                                    <img src=cover on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
-                                    <div class="shadow"></div>
+                            {cover.map(|src| view! {
+                                <div class="cover">
+                                    <div class="cover-container">
+                                        <img src=move || src.get() on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
+                                        <div class="shadow"></div>
+                                    </div>
                                 </div>
-                            </div>
+                            })}
                             <div class="controls">
                                 <div class="top-part">
                                     <div class="track-info">
@@ -446,7 +456,7 @@ pub fn LyricsPage() -> impl IntoView {
                                                     m.add_track_playlist_show = true;
                                                 });
                                             }>
-                                                <Icon name="plus" />
+                                                <Icon name="plus" text="添加" />
                                             </button>
                                         </div>
                                     </div>

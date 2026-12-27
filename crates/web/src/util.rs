@@ -19,7 +19,9 @@ fn retry_artwork(event: web_sys::Event, placeholder: &str) {
     let Some(img) = artwork_target(event) else {
         return;
     };
-    let src = img.get_attribute("src").unwrap_or_default();
+    let Some(src) = img.get_attribute("src") else {
+        return;
+    };
     // A pending IndexedDB hit or track change may already have replaced the failed URL.
     if src != placeholder && img.complete() && img.natural_width() == 0 {
         let retry = shared::smaller_image_url(&src);

@@ -278,7 +278,7 @@ pub fn AlbumPage() -> impl IntoView {
                                 })}
                                 <div class="buttons" style="margin-top:32px;">
                                     <button class="button-two-tone blue" on:click=play_album.clone()>
-                                        <Icon name="play" />"播放"
+                                        <Icon name="play" text="" />"播放"
                                     </button>
                                     <button
                                         class="button-two-tone grey"
@@ -290,9 +290,9 @@ pub fn AlbumPage() -> impl IntoView {
                                         on:click=toggle_sub.clone()
                                     >
                                         {move || if subscribed.get() {
-                                            view! { <Icon name="heart-solid" /> }.into_any()
+                                            view! { <Icon name="heart-solid" text="已收藏" /> }.into_any()
                                         } else {
-                                            view! { <Icon name="heart" /> }.into_any()
+                                            view! { <Icon name="heart" text="收藏" /> }.into_any()
                                         }}
                                     </button>
                                     <button

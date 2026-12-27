@@ -221,7 +221,7 @@ pub fn ArtistPage() -> impl IntoView {
                     view! {
                         <div class="artist-info" on:contextmenu=open_menu_ev>
                             <div class="head">
-                                <img src=image on:error=util::avatar_error loading="lazy" alt="" />
+                                <img src=ctx.artwork(image) on:error=util::avatar_error loading="lazy" alt="" />
                             </div>
                             <div>
                                 <div class="name">{name.clone()}</div>
@@ -238,7 +238,7 @@ pub fn ArtistPage() -> impl IntoView {
                                 })}
                                 <div class="buttons">
                                     <button class="button-two-tone blue" on:click=play_popular.clone()>
-                                        <Icon name="play" />"播放"
+                                        <Icon name="play" text="" />"播放"
                                     </button>
                                     <button class="button-two-tone grey" on:click=toggle_follow.clone()>
                                         {move || if followed.get() { "正在关注" } else { "关注" }}
@@ -301,7 +301,7 @@ pub fn ArtistPage() -> impl IntoView {
                                                         nav_sv.with_value(|n| n(&nav_cover, Default::default()));
                                                     }
                                                 >
-                                                    <img src=cover on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
+                                                    <img src=ctx.artwork(cover) on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
                                                     <div
                                                         class="shadow"
                                                         class:visible=move || hover.get()

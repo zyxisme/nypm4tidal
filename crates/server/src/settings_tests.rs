@@ -144,6 +144,7 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
     assert!(player.get("playing").is_none() && player.get("loading").is_none());
     for bad in [
         ("settings", json!({"volume":2})),
+        ("settings", json!({"appearance":"text-color"})),
         ("settings", json!({"musicQuality":"unknown"})),
         ("settings", json!({"cacheEnabled":"false"})),
         ("settings", json!({"lyricSource":"unknown"})),
@@ -156,6 +157,17 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
         request(&second, &[bad], S::BAD_REQUEST).await;
     }
     assert_eq!(request(&second, &[], S::OK).await, state);
+    for appearance in ["text-light", "text-dark"] {
+        request(
+            &second,
+            &[("settings", json!({"appearance":appearance}))],
+            S::OK,
+        )
+        .await;
+        let saved = request(&app(&dir), &[], S::OK).await;
+        assert_eq!(saved["settings"]["appearance"], appearance);
+        assert_eq!(saved["settings"]["lyricsBackground"], "dynamic");
+    }
     clean_up(&dir);
 }
 

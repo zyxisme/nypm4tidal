@@ -207,10 +207,12 @@ fn update_media_session(ctx: &AppCtx, track: &Track, playing: bool) {
     let set = |obj: &js_sys::Object, key: &str, value: &JsValue| {
         let _ = js_sys::Reflect::set(obj, &JsValue::from_str(key), value);
     };
-    let cover = track.cover_or_default(512);
-    let artwork_item = js_sys::Object::new();
-    set(&artwork_item, "src", &JsValue::from_str(&cover));
-    let artwork = js_sys::Array::of1(&artwork_item);
+    if !ctx.text_only.get_untracked() {
+        let cover = track.cover_or_default(512);
+        let artwork_item = js_sys::Object::new();
+        set(&artwork_item, "src", &JsValue::from_str(&cover));
+        set(&metadata, "artwork", &js_sys::Array::of1(&artwork_item));
+    }
     set(&metadata, "title", &JsValue::from_str(&track.name));
     set(
         &metadata,
@@ -222,7 +224,6 @@ fn update_media_session(ctx: &AppCtx, track: &Track, playing: bool) {
     if duration > 0.0 {
         set(&metadata, "length", &JsValue::from_f64(duration));
     }
-    set(&metadata, "artwork", &artwork);
     let _ = js_sys::Reflect::set(&session, &JsValue::from_str("metadata"), &metadata);
     let state = if playing { "playing" } else { "paused" };
     let _ = js_sys::Reflect::set(

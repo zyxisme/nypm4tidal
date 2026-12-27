@@ -24,6 +24,7 @@
 服务端在数据目录的 `settings.json` 中保存一份实例级记录。读写沿用上述请求标记和响应规则，不需要 TIDAL 登录。具体字段见 [共享模型](../crates/shared/src/preferences.rs)。
 
 - `settings` 只提交改动的字段，如 `{"appearance":"dark","musicQuality":"lossless"}`。不同浏览器的独立修改会合并。
+- `appearance` 可选 `auto`、`light`、`dark`、`text-light`（纯文字白底黑字）、`text-dark`（纯文字黑底白字）。
 - 歌词偏好包括 `lyricSource`（默认 `auto`）、`showLyrics`、`showLyricsTranslation`、`showLyricsRomaji`（默认均为 `true`）。隐藏歌词保留两项辅助显示偏好。
 - `player` 替换播放队列快照，包括当前歌曲、队列位置、插队歌曲和播放模式。加载中、正在播放等临时状态不会持久化。
 - `progress` 传 `{"id":7,"time":12.5,"duration":180}`，单位为秒。仅更新当前曲目 ID 匹配的进度。前端在播放进度变化约 10 秒、暂停和离开页面时保存进度。

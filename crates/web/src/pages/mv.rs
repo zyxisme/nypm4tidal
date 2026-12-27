@@ -195,8 +195,11 @@ pub fn MvPage() -> impl IntoView {
     });
     let url_res = LocalResource::new(move || {
         let id = id.get();
+        let text_only = ctx.text_only.get();
         async move {
-            if id == 0 {
+            if text_only {
+                Err("纯文字模式不播放 MV，请在「设置 → 外观」切回普通模式观看。".to_string())
+            } else if id == 0 {
                 Err("无效的 MV ID".to_string())
             } else {
                 api::fetch_mv_url(id).await

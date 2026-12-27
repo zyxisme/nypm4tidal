@@ -31,11 +31,14 @@ fn make_qr_svg(url: &str) -> Option<String> {
 /// The logo row every login page starts with.
 #[component]
 fn LoginHeader() -> impl IntoView {
+    let text_only = expect_context::<AppCtx>().text_only;
     view! {
         <div class="section-1">
-            <img src="/img/logos/yesplaymusic.png" alt="" />
-            <Icon name="x" />
-            <img src="/img/logos/tidal.svg" alt="" />
+            <Show when=move || !text_only.get() fallback=|| "nypm4tidal">
+                <img src="/img/logos/yesplaymusic.png" alt="" />
+                <Icon name="x" />
+                <img src="/img/logos/tidal.svg" alt="" />
+            </Show>
         </div>
     }
 }
@@ -165,11 +168,19 @@ pub fn LoginDevicePage() -> impl IntoView {
         if alive.try_get_untracked() != Some(true) {
             return;
         }
-        qr_image.set(make_qr_svg(&login.verification_uri_complete).unwrap_or_default());
+        if !ctx.text_only.get_untracked() {
+            qr_image.set(make_qr_svg(&login.verification_uri_complete).unwrap_or_default());
+        }
         verify_url.set(login.verification_uri.clone());
         info.set(format!(
-            "在 {} 输入代码 {}，或用 TIDAL App 扫码",
-            login.verification_uri, login.user_code
+            "在 {} 输入代码 {}{}",
+            login.verification_uri,
+            login.user_code,
+            if qr_image.with_untracked(String::is_empty) {
+                ""
+            } else {
+                "，或用 TIDAL App 扫码"
+            }
         ));
         let mut interval = (login.interval.max(1) as u32) * 1000;
         let expires_at = api::now_ms() + (login.expires_in.max(0) as u64) * 1000;
@@ -233,11 +244,13 @@ pub fn LoginDevicePage() -> impl IntoView {
                 <LoginHeader />
                 <div class="title">"兼容播放登录"</div>
                 <div class="section-2">
-                    <Show when=move || !qr_image.with(|s| s.is_empty())>
+                    <Show when=move || !verify_url.with(String::is_empty)>
                         <a href=move || verify_url.get() target="_blank" rel="noreferrer">
-                            <div class="qr-code-container">
-                                <img src=move || qr_image.get() loading="lazy" alt="登录二维码" />
-                            </div>
+                            <Show when=move || !qr_image.with(String::is_empty) fallback=|| "打开 TIDAL 验证页">
+                                <div class="qr-code-container">
+                                    <img src=move || qr_image.get() loading="lazy" alt="登录二维码" />
+                                </div>
+                            </Show>
                         </a>
                     </Show>
                     <div class="qr-code-info">{move || info.get()}</div>

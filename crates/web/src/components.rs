@@ -4,6 +4,7 @@ use crate::player;
 use crate::store::{AppCtx, MenuState, MenuTarget, PlaylistSource, TrackContext};
 use crate::util;
 use gloo_timers::future::TimeoutFuture;
+use leptos::either::Either;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
@@ -17,16 +18,56 @@ use wasm_bindgen::{JsCast, JsValue};
 // ---------------- primitives ----------------
 
 #[component]
-pub fn Icon(name: &'static str, #[prop(optional, into)] class: String) -> impl IntoView {
+pub fn Icon(
+    name: &'static str,
+    #[prop(optional, into)] class: String,
+    #[prop(optional)] text: Option<&'static str>,
+) -> impl IntoView {
+    let text_only = expect_context::<AppCtx>().text_only;
+    // Decorative icons have no replacement. Callers can override the label
+    // for a different action, or pass "" when the button already has text.
+    let label = text.unwrap_or(match name {
+        "play" => "播放",
+        "pause" => "暂停",
+        "previous" => "上一首",
+        "next" => "下一首",
+        "thumbs-down" => "不喜欢",
+        "heart" => "喜欢",
+        "heart-solid" => "已喜欢",
+        "list" => "队列",
+        "repeat" => "循环",
+        "repeat-1" => "单曲",
+        "shuffle" => "随机",
+        "sort-up" => "倒序",
+        "volume" | "volume-half" => "静音",
+        "volume-mute" => "取消静音",
+        "download" => "下载",
+        "check" => "已下载",
+        "dropdown" => "筛选",
+        "more" => "更多",
+        "lock" => "私密 ",
+        "explicit" => "[E] ",
+        "refresh" => "重试",
+        "x" | "arrow-down" => "关闭",
+        "fullscreen" => "全屏",
+        "fullscreen-exit" => "退出全屏",
+        _ => "",
+    });
     let classes = if class.is_empty() {
         "svg-icon".to_string()
     } else {
         format!("svg-icon {class}")
     };
-    view! {
-        <svg class=classes aria-hidden="true">
-            <use href=format!("#icon-{name}")></use>
-        </svg>
+    move || {
+        if text_only.get() {
+            Either::Left(label)
+        } else {
+            Either::Right(view! {
+                <svg class=classes.clone() aria-hidden="true">
+                    <use href=format!("#icon-{name}")></use>
+                </svg>
+            })
+        }
     }
 }
 
@@ -395,14 +436,14 @@ pub fn Cover(
         >
             <div class="cover-container">
                 <div class="cover-shade">
-                    <Show when=move || focus.get()>
+                    <Show when=move || ctx.text_only.get() || focus.get()>
                         <button class="play-button" style=play_style.clone() on:click=on_play_click.clone()>
                             <Icon name="play" />
                         </button>
                     </Show>
                 </div>
                 <img
-                    src=move || image_for_img.get()
+                    src=move || (!ctx.text_only.get()).then(|| image_for_img.get())
                     on:error=image_error
                     on:load=util::sync_cover_shadow
                     style=img_style
@@ -875,7 +916,7 @@ pub fn TrackList(
                 >
                     {(!is_album).then(|| view! {
                         <img
-                            src=cover.clone()
+                            src=ctx.artwork(cover)
                             on:error=util::cover_error
                             loading="lazy"
                             class:hover=move || hover.get()
@@ -895,7 +936,7 @@ pub fn TrackList(
                             </Show>
                             <Show when=move || is_playing()>
                                 <button>
-                                    <Icon name="volume" class="track-volume-icon".to_string() />
+                                    <Icon name="volume" text="当前" class="track-volume-icon".to_string() />
                                 </button>
                             </Show>
                         </div>
@@ -931,10 +972,15 @@ pub fn TrackList(
                             <A href=format!("/album/{album_id}")>{album_name.clone()}</A>
                         </div>
                     })}
+                    {(is_tracklist && album_id != 0).then(|| view! {
+                        <Show when=move || ctx.text_only.get()>
+                            <A href=format!("/album/{album_id}")>"专辑"</A>
+                        </Show>
+                    })}
                     {show_like.then(|| view! {
                         <div class="actions">
                             <button on:click=like_click.clone()>
-                                <Show when=move || hover.get() && !is_liked.get()>
+                                <Show when=move || (ctx.text_only.get() || hover.get()) && !is_liked.get()>
                                     <Icon name="heart" />
                                 </Show>
                                 <Show when=move || is_liked.get()>
@@ -990,7 +1036,7 @@ pub fn DailyTracksCard() -> impl IntoView {
     };
     view! {
         <div class="daily-recommend-card" on:click=go>
-            <img src=cover_url on:error=util::cover_error loading="lazy" alt="" />
+            <img src=move || (!ctx.text_only.get()).then(cover_url) on:error=util::cover_error loading="lazy" alt="" />
             <div class="container">
                 <div class="title-box">
                     <div class="title">
@@ -1021,7 +1067,7 @@ pub fn FMCard() -> impl IntoView {
         let list = tracks.get();
         let token = cover_token.get_untracked() + 1;
         cover_token.set(token);
-        let Some(track) = list.first().cloned() else {
+        let Some(track) = list.first().filter(|_| !ctx.text_only.get()).cloned() else {
             background.set(String::new());
             return;
         };
@@ -1067,11 +1113,11 @@ pub fn FMCard() -> impl IntoView {
         view! {
             <div class="fm" style=move || format!("background:{};", background.get()) data-theme="dark">
                 {(!next_cover.is_empty()).then(|| view! {
-                    <img src=next_cover on:error=util::cover_error style="display:none" loading="lazy" alt="" />
+                    <img src=ctx.artwork(next_cover) on:error=util::cover_error style="display:none" loading="lazy" alt="" />
                 })}
                 <img
                     class="cover"
-                    src=cover
+                    src=ctx.artwork(cover)
                     on:error=util::cover_error
                     loading="lazy"
                     alt=""
@@ -1084,7 +1130,12 @@ pub fn FMCard() -> impl IntoView {
                 <div class="right-part">
                     <div class="info">
                         <div class="title">{name}</div>
-                        <div class="artist">{artists_inline_view(artists, String::new(), String::new())}</div>
+                        <div class="artist">
+                            {artists_inline_view(artists, String::new(), String::new())}
+                            <Show when=move || ctx.text_only.get() && album_id != 0>
+                                " · "<A href=format!("/album/{album_id}")>"专辑"</A>
+                            </Show>
+                        </div>
                     </div>
                     <div class="controls">
                         <div class="buttons">
@@ -1146,7 +1197,7 @@ pub fn MvRow(
                             nav_click(&format!("/mv/{id}?autoplay={autoplay}"), Default::default());
                         }
                     >
-                        <img src=cover on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
+                        <img src=ctx.artwork(cover) on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
                         <div
                             class="shadow"
                             class:visible=move || hover.get()
@@ -1237,10 +1288,10 @@ pub fn Navbar() -> impl IntoView {
         <nav>
             <div class="navigation-buttons">
                 <button class="button-icon" on:click=go_back>
-                    <Icon name="arrow-left" />
+                    <Icon name="arrow-left" text="后退" />
                 </button>
                 <button class="button-icon" on:click=go_forward>
-                    <Icon name="arrow-right" />
+                    <Icon name="arrow-right" text="前进" />
                 </button>
             </div>
             <div class="navigation-links">
@@ -1275,7 +1326,11 @@ pub fn Navbar() -> impl IntoView {
                         </div>
                     </div>
                 </div>
-                <img class="avatar" src=avatar_url on:error=util::avatar_error loading="lazy" alt="" on:click=avatar_click />
+                <Show when=move || ctx.text_only.get() fallback=move || view! {
+                    <img class="avatar" src=avatar_url on:error=util::avatar_error loading="lazy" alt="" on:click=avatar_click />
+                }>
+                    <button class="account-menu" on:click=avatar_click>"菜单"</button>
+                </Show>
             </div>
         </nav>
     }
@@ -1297,7 +1352,7 @@ pub fn PlayerBar() -> impl IntoView {
         let p = pathname.get();
         ctx.player.with(|p| p.current.is_some())
             && !p.starts_with("/login")
-            && !p.starts_with("/mv")
+            && (!p.starts_with("/mv") || ctx.text_only.get())
     };
     let body_ctx = ctx.clone();
     let nav_sv = StoredValue::new(navigate.clone());
@@ -1342,11 +1397,10 @@ pub fn PlayerBar() -> impl IntoView {
                 });
                 // Prefer the cover stored alongside a download so the player
                 // bar still shows artwork with no network.
-                let cover = crate::downloads::local_cover_source(
+                let cover = (!settings.text_only()).then(|| crate::downloads::local_cover_source(
                     track.album_id(),
                     track.cover_or_default(224),
-                );
-                let cover = move || cover.get();
+                ));
                 let title = track.name.clone();
                 let artists = track.artist_refs().to_vec();
                 let artists_text = track.artist_names();
@@ -1367,7 +1421,7 @@ pub fn PlayerBar() -> impl IntoView {
                 let repeat_mode = s.repeat_mode;
                 let shuffle = s.shuffle;
                 let reversed = s.reversed;
-                let nyancat = settings.nyancat_style;
+                let nyancat = settings.nyancat_style && !settings.text_only();
                 let show_reversed = settings.enable_reversed_mode;
                 let show_lyrics = body_ctx.show_lyrics.get();
 
@@ -1448,17 +1502,19 @@ pub fn PlayerBar() -> impl IntoView {
                         <div class="controls">
                             <div class="playing">
                                 <div class="container" on:click=|ev| ev.stop_propagation()>
-                                    <img
-                                        src=cover
-                                        on:error=util::cover_error
-                                        loading="lazy"
-                                        alt=""
-                                        on:click=move |_| {
-                                            if album_id != 0 {
-                                                nav_album(&format!("/album/{album_id}"), Default::default());
+                                    {cover.map(|src| view! {
+                                        <img
+                                            src=move || src.get()
+                                            on:error=util::cover_error
+                                            loading="lazy"
+                                            alt=""
+                                            on:click=move |_| {
+                                                if album_id != 0 {
+                                                    nav_album(&format!("/album/{album_id}"), Default::default());
+                                                }
                                             }
-                                        }
-                                    />
+                                        />
+                                    })}
                                     <div class="track-info" title=artists_text.clone()>
                                         <div
                                             class="name"
@@ -1469,7 +1525,12 @@ pub fn PlayerBar() -> impl IntoView {
                                                 }
                                             }
                                         >{title}</div>
-                                        <div class="artist">{artists_inline_view(artists, String::new(), String::new())}</div>
+                                        <div class="artist">
+                                            {artists_inline_view(artists, String::new(), String::new())}
+                                            {(settings.text_only() && album_id != 0).then(|| view! {
+                                                " · "<A href=format!("/album/{album_id}")>"专辑"</A>
+                                            })}
+                                        </div>
                                     </div>
                                     <div class="like-button">
                                         <button
@@ -1873,7 +1934,7 @@ pub fn ContextMenuHost() -> impl IntoView {
                     view! {
                         <>
                             <div class="item-info">
-                                <img src=cover on:error=util::cover_error loading="lazy" alt="" />
+                                <img src=ctx.artwork(cover) on:error=util::cover_error loading="lazy" alt="" />
                                 <div class="info">
                                     <div class="title">{track_name.clone()}</div>
                                     <div class="subtitle">{track_artists.clone()}</div>
@@ -2256,7 +2317,7 @@ pub fn ModalsHost() -> impl IntoView {
                                     }
                                 });
                             }>
-                                <img src=cover on:error=util::cover_error loading="lazy" alt="" />
+                                <img src=ctx.artwork(cover) on:error=util::cover_error loading="lazy" alt="" />
                                 <div class="info">
                                     <div class="title">{name}</div>
                                     <div class="track-count">{format!("{count} 首")}</div>

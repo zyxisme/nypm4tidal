@@ -103,7 +103,7 @@ fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
                                         </button>
                                     </Show>
                                     <button title=move || if failed { "移除" } else { "取消下载" } on:click=move |_| crate::downloads::cancel_download(&ctx_row, song_id)>
-                                        <Icon name="x" />
+                                        <Icon name="x" text=if failed { "移除" } else { "取消" } />
                                     </button>
                                 </div>
                             </div>
@@ -183,6 +183,7 @@ pub fn SettingsPage() -> impl IntoView {
     let app = use_context::<AppCtx>().expect("AppCtx");
     let settings = app.settings;
     let user = app.user;
+    let text_only = app.text_only;
     let ctx_sv = StoredValue::new(app);
     let navigate = use_navigate();
 
@@ -209,7 +210,7 @@ pub fn SettingsPage() -> impl IntoView {
                     view! {
                         <div class="user">
                             <div class="left">
-                                <img class="avatar" src=avatar on:error=crate::util::avatar_error loading="lazy" alt="" />
+                                <img class="avatar" src=app.artwork(avatar) on:error=crate::util::avatar_error loading="lazy" alt="" />
                                 <div class="info">
                                     <div class="nickname">{nickname}</div>
                                     <div class="extra-info">
@@ -286,9 +287,9 @@ pub fn SettingsPage() -> impl IntoView {
                             prop:value=move || settings.get().lang
                             on:change=lang_change
                         >
-                            <option value="en">"🇬🇧 English"</option>
-                            <option value="tr">"🇹🇷 Türkçe"</option>
-                            <option value="zh-CN">"🇨🇳 简体中文"</option>
+                            <option value="en">{move || if text_only.get() { "English" } else { "🇬🇧 English" }}</option>
+                            <option value="tr">{move || if text_only.get() { "Türkçe" } else { "🇹🇷 Türkçe" }}</option>
+                            <option value="zh-CN">{move || if text_only.get() { "简体中文" } else { "🇨🇳 简体中文" }}</option>
                             <option value="zh-TW">"繁體中文"</option>
                         </select>
                     </div>
@@ -298,17 +299,20 @@ pub fn SettingsPage() -> impl IntoView {
                     <div class="left"><div class="title">"外观"</div></div>
                     <div class="right">
                         <select
+                            aria-label="外观"
                             prop:value=move || settings.get().appearance
                             on:change=appearance_change
                         >
                             <option value="auto">"自动"</option>
-                            <option value="light">"🌞 浅色"</option>
-                            <option value="dark">"🌚 深色"</option>
+                            <option value="light">{move || if text_only.get() { "浅色" } else { "🌞 浅色" }}</option>
+                            <option value="dark">{move || if text_only.get() { "深色" } else { "🌚 深色" }}</option>
+                            <option value="text-light">"纯文字 · 白底黑字"</option>
+                            <option value="text-dark">"纯文字 · 黑底白字"</option>
                         </select>
                     </div>
                 </div>
 
-                <div class="item">
+                <div class="item graphics-only">
                     <div class="left"><div class="title">"主题颜色"</div></div>
                     <div class="right">
                         <select
@@ -381,7 +385,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </div>
                 </div>
-                <div class="item">
+                <div class="item graphics-only">
                     <div class="left"><div class="title">"显示歌词背景"</div></div>
                     <div class="right">
                         <select
@@ -459,7 +463,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </div>
                 </div>
-                <div class="item">
+                <div class="item graphics-only">
                     <div class="left"><div class="title" style="transform: scaleX(-1);">"🐈️ 🏳️‍🌈"</div></div>
                     <div class="right">
                         <div class="toggle">

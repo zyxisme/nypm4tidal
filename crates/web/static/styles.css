@@ -4264,3 +4264,267 @@ nav .right-part .avatar:hover {
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
+
+/* ---------- Text-only appearances ---------- */
+/* Reset the palette once, including inline cover colors and nested dark
+   themes (FM and lyrics). Descendants inherit ink, including reversed rows. */
+html[data-text-only] {
+  --paper: #fff;
+  --ink: #000;
+  color-scheme: light;
+}
+html[data-text-only][data-theme='dark'] {
+  --paper: #000;
+  --ink: #fff;
+  color-scheme: dark;
+}
+html[data-text-only],
+[data-text-only] body {
+  background: var(--paper);
+  color: var(--ink);
+  accent-color: var(--ink);
+}
+[data-text-only] #app * {
+  color: inherit !important;
+  background: transparent !important;
+  border-color: currentColor;
+  border-radius: 0;
+  box-shadow: none;
+  text-shadow: none;
+  opacity: 1 !important;
+  filter: none;
+  backdrop-filter: none;
+  -webkit-mask-image: none;
+  -webkit-text-fill-color: currentColor;
+  transition: none;
+  animation: none;
+}
+[data-text-only] #app :is(img, svg, video, canvas, .shadow, .graphics-only, .playlist-info > .cover,
+  .mv .cover, .latest-mv .cover, .downloads-page .cover, .artist-info .head) {
+  display: none;
+}
+[data-text-only] #app :is(nav, .player, .menu, .toast, .modal, .shade, .lyrics-page,
+  .lyric-toolbar, .close-button, .downloads-batch, select, option) {
+  background: var(--paper) !important;
+}
+[data-text-only] #app :is(.menu, .toast, .modal, .login .card, .button-two-tone, .search-box .container,
+  .search-box-likepage .container, .input-box .container, input[type='text'], select, .toggle label,
+  .settings-page button, .modal .footer button, .account-menu, .lyric-toolbar button) {
+  border: 1px solid currentColor;
+  box-sizing: border-box;
+}
+[data-text-only] #app :is(.navigation-links a.active, .button.active, .tab.active, .cat.active,
+  .button-icon.active, .lyric-toolbar [aria-pressed='true'], .line.highlight, .track.playing,
+  .track.selected, .menu .item:hover, .toggle input:checked + label, .bar .fill, #thumbContainer div) {
+  color: var(--paper) !important;
+  background: var(--ink) !important;
+}
+[data-text-only] ::selection {
+  color: var(--paper);
+  background: var(--ink);
+}
+[data-text-only] #app ::placeholder {
+  color: currentColor;
+  opacity: 1;
+}
+[data-text-only] #app ::-webkit-scrollbar-track {
+  border: 0;
+  background: var(--paper);
+}
+[data-text-only] #app ::-webkit-scrollbar-thumb {
+  background: var(--ink);
+}
+[data-text-only] #app input::-webkit-search-cancel-button { display: none; }
+[data-text-only] #app :is(button:enabled:hover, a:hover, .track.focus .title, .tab:hover, .button:hover, .cat:hover) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+[data-text-only] #app :is(button:disabled, .track.disable .title) {
+  text-decoration: line-through;
+}
+[data-text-only] #app :is(:focus-visible, .toggle input:focus-visible + label) {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+[data-text-only] #app button {
+  white-space: nowrap;
+}
+[data-text-only] #app .button-two-tone {
+  width: auto !important;
+  padding: 6px 10px !important;
+  font-size: 15px;
+  margin-right: 8px;
+}
+[data-text-only] #app .toggle input {
+  opacity: 0 !important;
+}
+[data-text-only] #app .toggle label {
+  line-height: 30px;
+  text-align: center;
+}
+[data-text-only] .toggle input + label::before {
+  content: '关';
+  position: static;
+  background: none;
+  width: auto;
+}
+[data-text-only] .toggle input:checked + label::before {
+  content: '开';
+  background: none;
+}
+[data-text-only] .toggle input + label::after {
+  display: none;
+}
+[data-text-only] #app :is(.spinner, .dl-ring) {
+  height: auto;
+  width: auto;
+  border: 0;
+  white-space: nowrap;
+}
+[data-text-only] .spinner::before { content: '加载中'; }
+[data-text-only] .dl-ring::before { content: '下载中'; }
+[data-text-only] #app .download-task-row .status-icon { width: 4em; }
+[data-text-only] #app .bar { outline: 1px solid currentColor; }
+
+/* Use the space formerly reserved for artwork for titles and actions. */
+[data-text-only] nav {
+  border-bottom: 1px solid;
+}
+[data-text-only] .account-menu {
+  margin-left: 8px;
+  height: 32px;
+}
+[data-text-only] #app :is(.cover-row, .mv-row, .track-list > div) {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)) !important;
+  gap: 0 28px !important;
+}
+[data-text-only] #app :is(.cover-row .item, .mv-row .mv) {
+  display: flex;
+  flex-direction: row;
+  text-align: left;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid;
+}
+[data-text-only] #app :is(.cover-row .text, .cover-row .title, .mv-row .title) {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+[data-text-only] #app :is(.cover-row .cover, .latest-release .cover) {
+  order: 1;
+  width: auto !important;
+}
+[data-text-only] #app :is(.cover-shade, .play-button, .download-grid .group-play, .download-grid .item input) {
+  position: static;
+  width: auto !important;
+  height: auto !important;
+  margin: 0;
+  transform: none;
+  aspect-ratio: auto;
+}
+[data-text-only] #app :is(.play-button, .group-play, .liked-songs .bottom button) {
+  padding: 5px 8px;
+  border: 1px solid;
+  cursor: pointer;
+  width: auto;
+  height: auto;
+}
+[data-text-only] #app .download-grid .open-group {
+  min-width: 0;
+  flex: 1;
+}
+[data-text-only] #app :is(.playlist-info, .special-playlist, .home .index-row) {
+  margin: 32px 0;
+}
+[data-text-only] #app :is(.playlist-info .info, .latest-release .info, .user .left .info) {
+  margin: 0;
+}
+[data-text-only] .latest-release .container { gap: 12px; }
+[data-text-only] .special-playlist .title { font-size: clamp(24px, 5vw, 48px); }
+[data-text-only] #app :is(.track .actions, .track .no) {
+  width: auto;
+  min-width: 2em;
+  margin: 0;
+}
+[data-text-only] .home .for-you-row { margin-bottom: 0; }
+[data-text-only] #app :is(.daily-recommend-card, .fm, .liked-songs) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px;
+  border: 1px solid;
+  height: auto;
+  min-height: 0;
+}
+[data-text-only] #app :is(.daily-recommend-card .title-box, .daily-recommend-card .title) {
+  height: auto;
+  width: auto;
+  margin: 0;
+  display: block;
+  font-size: 22px;
+}
+[data-text-only] #app .liked-songs { align-items: stretch; }
+[data-text-only] .fm .controls { flex-wrap: wrap; }
+
+/* A solid track and a contrasting thumb replace the gradient/nyancat slider. */
+[data-text-only] #app .range-slider {
+  background: var(--ink) !important;
+  height: 2px;
+}
+[data-text-only] .range-slider::-webkit-slider-thumb {
+  visibility: visible;
+  background: var(--ink);
+  border: 2px solid var(--paper);
+  box-shadow: none;
+}
+[data-text-only] .range-slider::-moz-range-thumb {
+  background: var(--ink);
+  border: 2px solid var(--paper);
+  box-shadow: none;
+}
+[data-text-only] #app .player .controls {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  justify-content: space-between;
+}
+[data-text-only] #app :is(.player, .lyrics-page) .button-icon {
+  width: auto;
+  margin: 0 2px;
+  padding: 6px;
+}
+[data-text-only] #app .player .track-info { margin-left: 0; }
+[data-text-only] #app .player .playing { min-width: 0; }
+[data-text-only] #app .player .volume-bar { flex-shrink: 0; }
+[data-text-only] #app .lyrics-page .left-side .top-part { flex-direction: column; }
+[data-text-only] #app .lyrics-page .top-right { margin-top: 12px; }
+[data-text-only] #app .lyrics-page .close-button { width: auto; min-width: 44px; }
+[data-text-only] #app .lyrics-page .lyrics-container {
+  margin-top: 84px;
+  height: calc(100% - 84px);
+  padding-left: 0;
+}
+@media (max-width: 960px) {
+  [data-text-only] #app :is(.player .like-button, .player .download-button) { display: none; }
+  [data-text-only] #app .player .controls { padding: 0 8px; }
+  [data-text-only] #app .player .button-icon { font-size: 12px; padding: 5px 3px; }
+}
+@media (max-width: 700px) {
+  [data-text-only] #app nav .search-box .container:not(.active)::before {
+    content: '搜索';
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  [data-text-only] #app .library-page .section-one { display: block; }
+  [data-text-only] #app .library-page .songs { margin-left: 0; }
+  [data-text-only] #app .library-page .tabs-row { flex-wrap: wrap; }
+  [data-text-only] #app .playlist-info .buttons { flex-wrap: wrap; gap: 6px 0; }
+  [data-text-only] #app .settings-page .item { flex-wrap: wrap; gap: 6px; }
+  [data-text-only] #app .settings-page select { min-width: 0; max-width: 85vw; }
+}
+@media (max-width: 400px) {
+  [data-text-only] #app .player .middle-control-buttons .container { padding: 0; }
+  [data-text-only] #app .player .button-icon { margin: 0; padding: 4px 2px; }
+  [data-text-only] #app .player .right-control-buttons button[title='倒序播放'] { display: none; }
+}

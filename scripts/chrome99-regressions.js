@@ -120,6 +120,35 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     await wait("settingsWrites === 1 && document.body.dataset.theme === 'light'", 'local edits still work during a write failure');
     await select('forest', 'forest');
     await wait(read + ".then(({settings:s})=>s.appearance==='light' && s.themeColor==='forest' && s.musicQuality==='hires')", 'retry combines pending edits after temporary failure');
+
+    const textMode = (paper, ink) => `(() => {
+      const style = getComputedStyle(document.body);
+      return style.backgroundColor === '${paper}' && style.color === '${ink}' &&
+        !document.querySelector('#app img[src], #app svg, video, .nyancat, .lyrics-background, .gradient-background') &&
+        [...document.querySelectorAll('#app img, .graphics-only, .shadow')].every(el => !el.getClientRects().length) &&
+        [...document.querySelectorAll('#app *')].every(el => getComputedStyle(el).backgroundImage === 'none');
+    })()`;
+    const white = 'rgb(255, 255, 255)', black = 'rgb(0, 0, 0)';
+    await select('dark', 'text-light');
+    await wait(textMode(white, black), 'text-only light removes artwork, animated progress and lyrics backgrounds');
+    expect(await evaluate("document.querySelector('.player .play').innerText === '播放' && document.querySelector('nav .account-menu').innerText === '菜单'"), 'player and account controls have readable labels');
+    await evaluate("document.querySelector('.player .lyrics-button').click()");
+    await wait("document.querySelector('#lyric-line-0')?.textContent.includes('时钟') && " + textMode(white, black), 'lyrics remain readable without the cover');
+    await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
+    await select('dark', 'text-dark');
+    await wait(read + ".then(({settings:s})=>s.appearance==='text-dark' && s.themeColor==='forest' && s.lyricsBackground==='dynamic' && s.nyancatStyle)", 'text appearance saves without overwriting graphics preferences');
+    await goto('/library?case=preferences', 700);
+    await wait("document.querySelector('.cover-row .play-button')?.innerText === '播放' && " + textMode(black, white), 'text-only dark persists across reload with playable library entries');
+    await goto('/login/device?case=preferences', 700);
+    await wait("document.querySelector('.qr-code-info')?.innerText.includes('TEST-CODE') && !!document.querySelector('.section-2 a') && " + textMode(black, white), 'device login provides a link and code instead of a QR image');
+    await goto('/mv/1?case=preferences', 700);
+    await wait("document.querySelector('.mv-page')?.innerText.includes('纯文字模式') && !window.videoRequested && " + textMode(black, white), 'text mode does not load video or poster');
+    await evaluate("document.querySelector('nav .account-menu').click()");
+    await wait("document.querySelector('.menu .item')?.innerText === '设置'", 'text menu still opens settings');
+    await evaluate("document.querySelector('.menu .item').click()");
+    await wait("!!document.querySelector('.settings-page')", 'can leave text mode through the account menu');
+    await select('dark', 'light');
+    await wait("!!document.querySelector('nav img.avatar[src]') && !!document.querySelector('.player .play svg') && !!document.querySelector('.nyancat') && !!document.querySelector('.dynamic-background')", 'switching back restores images, icons and graphics preferences');
     expect(await evaluate(clean), 'no settings or player writes to browser storage');
     return;
   }
@@ -625,6 +654,13 @@ function installFixtures() {
       }
       case '/api/account':
         return result(test === 'offline' ? {} : { loggedIn: true, canPlay: true, user, logins: ['device'] });
+      case '/api/auth/device/start':
+        return result({ id: 'fixture', userCode: 'TEST-CODE', verificationUri: 'https://example.invalid',
+          verificationUriComplete: 'https://example.invalid/device', expiresIn: 60, interval: 30 });
+      case '/api/video': return result({ id: 1, title: 'Test video' });
+      case '/api/video/url':
+        window.videoRequested = true;
+        return result({}, 404);
       case '/api/auth/logout':
         window.signedOut = true;
         if (test === 'switch') return result({ loggedIn: true, user: { id: 9, nickname: 'New' }, logins: ['hires'] });
