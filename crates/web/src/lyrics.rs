@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
-use shared::{LyricPayload, LyricSource, Track, format_track_time};
+use shared::{LyricPayload, LyricSource, format_track_time};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -49,7 +49,7 @@ fn clock_now() -> String {
     )
 }
 
-fn gradient_for(track: Option<&Track>) -> String {
+fn gradient_for(track: Option<&shared::Track>) -> String {
     let id = track.map(|t| t.id).unwrap_or(1).unsigned_abs();
     let hue = (id % 360) as i64;
     let hue2 = (hue + 42) % 360;
@@ -79,7 +79,24 @@ pub fn LyricsPage() -> impl IntoView {
         }
     });
 
-    let current_track = Memo::new(move |_| ctx.player.get().current.clone());
+    // Keep the cover and range inputs mounted during time updates and drags.
+    let current_track = Memo::new(move |_| ctx.player.with(|p| p.current.clone()));
+    let elapsed = Memo::new(move |_| ctx.player.with(|p| p.time));
+    let playback = Memo::new(move |_| {
+        ctx.player.with(|p| {
+            (
+                p.playlist_source.path.clone(),
+                p.duration,
+                p.playing,
+                p.repeat_mode,
+                p.shuffle,
+                p.is_personal_fm,
+            )
+        })
+    });
+    let volume = Memo::new(move |_| ctx.settings.with(|s| s.volume));
+    let show_time = Memo::new(move |_| ctx.settings.with(|s| s.show_lyrics_time));
+    let font_size = Memo::new(move |_| ctx.settings.with(|s| s.lyric_font_size));
     let bg_gradient = RwSignal::new(String::new());
     let bg_token = RwSignal::new(0u64);
     let background = Memo::new(move |_| {
@@ -221,24 +238,26 @@ pub fn LyricsPage() -> impl IntoView {
     });
 
     let active_index = Memo::new(move |_| {
-        let ms = ctx.player.with(|p| ((p.time + 0.08) * 1000.0) as u32);
+        let ms = ((elapsed.get() + 0.08) * 1000.0) as u32;
         lines.with(|list| list.partition_point(|l| l.time_ms.is_some_and(|t| t <= ms)) as i32 - 1)
     });
 
-    // Auto-scroll highlighted lyric line into view.
+    // Memo only notifies when the active index changes. Re-measure after
+    // rendering, including when the same line changes height or is reopened.
     Effect::new(move |_| {
-        if !ctx.show_lyrics.get() || !visible.get() {
-            return;
-        }
-        let idx = active_index.get();
-        let _ = (translation.get(), romaji.get());
-        if idx >= 0 {
-            let script = format!(
-                "(function(){{var el=document.getElementById('lyric-line-{idx}');if(el)el.scrollIntoView({{behavior:'smooth',block:'center'}});}})()"
-            );
-            let _ = js_sys::eval(&script);
+        if ctx.show_lyrics.get() && visible.get() && active_index.get() >= 0 {
+            translation.track();
+            romaji.track();
+            font_size.track();
+            request_animation_frame(center_active_line);
         }
     });
+    let resize = window_event_listener(leptos::ev::resize, move |_| {
+        if ctx.show_lyrics.get_untracked() && visible.get_untracked() {
+            center_active_line();
+        }
+    });
+    on_cleanup(move || resize.remove());
 
     let bg_image_url = Memo::new(move |_| {
         current_track
@@ -282,7 +301,7 @@ pub fn LyricsPage() -> impl IntoView {
                         let style = bg_gradient.get();
                         view! { <div class="gradient-background" style=style></div> }.into_any()
                     }
-                    _ => view! { <span></span> }.into_any(),
+                    _ => ().into_any(),
                 }
             }}
 
@@ -292,11 +311,10 @@ pub fn LyricsPage() -> impl IntoView {
                     let Some(track) = track_opt else {
                         return view! { <div></div> }.into_any();
                     };
-                    let state = ctx.player.get();
-                    let settings = ctx.settings.get();
+                    let (source_path, duration, playing, repeat_mode, shuffle, is_fm) = playback.get();
                     let track_id = track.id;
                     let title = track.name.clone();
-                    let cover = (!settings.text_only()).then(|| crate::downloads::local_cover_source(
+                    let cover = (!ctx.text_only.get()).then(|| crate::downloads::local_cover_source(
                         track.album_id(),
                         track.cover_or_default(1024),
                     ));
@@ -306,20 +324,14 @@ pub fn LyricsPage() -> impl IntoView {
                         let ctx_like = ctx.clone();
                         move |_| ctx_like.liked.get().song_ids.contains(&track_id)
                     });
-                    let has_list = !state.is_personal_fm && !state.playlist_source.path.is_empty();
-                    let source_path = state.playlist_source.path.clone();
-                    let duration = if state.duration > 0.5 {
-                        state.duration
+                    let has_list = !is_fm && !source_path.is_empty();
+                    let duration = if duration > 0.5 {
+                        duration
                     } else {
                         track.duration_ms() as f64 / 1000.0
                     };
                     let duration = if duration > 0.0 { duration } else { 1.0 };
-                    let progress = (state.time / duration).clamp(0.0, 1.0) * 100.0;
-                    let volume_pct = (settings.volume * 100.0).clamp(0.0, 100.0);
-                    let playing = state.playing;
-                    let repeat_mode = state.repeat_mode;
-                    let shuffle = state.shuffle;
-                    let is_fm = state.is_personal_fm;
+                    let progress = move || (elapsed.get() / duration).clamp(0.0, 1.0) * 100.0;
 
                     let nav_title = navigate.clone();
                     let ctx_play = ctx.clone();
@@ -329,7 +341,6 @@ pub fn LyricsPage() -> impl IntoView {
                     let ctx_like = ctx.clone();
                     let ctx_plus = ctx.clone();
                     let ctx_close_lyrics = ctx.clone();
-                    let show_lyrics_time = settings.show_lyrics_time;
 
                     let on_seek = {
                         let ctx = ctx.clone();
@@ -345,9 +356,9 @@ pub fn LyricsPage() -> impl IntoView {
                             player::set_volume(&ctx, value);
                         }
                     };
-                    let volume_icon = if settings.volume == 0.0 {
+                    let volume_icon = move || if volume.get() == 0.0 {
                         "volume-mute"
-                    } else if settings.volume <= 0.5 {
+                    } else if volume.get() <= 0.5 {
                         "volume-half"
                     } else {
                         "volume"
@@ -360,7 +371,7 @@ pub fn LyricsPage() -> impl IntoView {
 
                     view! {
                         <div>
-                            <Show when=move || show_lyrics_time>
+                            <Show when=move || show_time.get()>
                                 <div class="date">{move || date.get()}</div>
                             </Show>
                             {cover.map(|src| view! {
@@ -420,17 +431,18 @@ pub fn LyricsPage() -> impl IntoView {
                                     <div class="top-right">
                                         <div class="volume-control">
                                             <button class="button-icon" title="静音" on:click=move |_| player::toggle_mute(&ctx_mute)>
-                                                <Icon name=volume_icon />
+                                                {move || view! { <Icon name=volume_icon() /> }}
                                             </button>
                                             <div class="volume-bar">
                                                 <input
                                                     type="range"
                                                     class="range-slider volume-slider"
+                                                    aria-label="音量"
                                                     min="0"
                                                     max="1"
                                                     step="0.01"
-                                                    prop:value=format!("{:.2}", settings.volume)
-                                                    style=format!("--percent:{volume_pct:.2}%")
+                                                    prop:value=move || format!("{:.2}", volume.get())
+                                                    style=move || format!("--percent:{:.2}%", volume.get() * 100.0)
                                                     on:input=on_volume.clone()
                                                     on:change=on_volume.clone()
                                                 />
@@ -462,16 +474,17 @@ pub fn LyricsPage() -> impl IntoView {
                                     </div>
                                 </div>
                                 <div class="progress-bar">
-                                    <span>{format_track_time(state.time)}</span>
+                                    <span>{move || format_track_time(elapsed.get())}</span>
                                     <div class="slider">
                                         <input
                                             type="range"
                                             class="range-slider lyrics-slider"
+                                            aria-label="播放进度"
                                             min="0"
                                             max=format!("{duration:.2}")
                                             step="0.1"
-                                            prop:value=format!("{:.2}", state.time)
-                                            style=format!("--percent:{progress:.2}%")
+                                            prop:value=move || format!("{:.2}", elapsed.get())
+                                            style=move || format!("--percent:{:.2}%", progress())
                                             on:input=on_seek.clone()
                                             on:change=on_seek.clone()
                                         />
@@ -558,7 +571,7 @@ pub fn LyricsPage() -> impl IntoView {
                         <button on:click=move |_| retry.update(|n| *n += 1)>"重试"</button>
                     </div>
                 </Show>
-                <div id="lyrics-container" class="lyrics-container" style=move || format!("font-size:{}px;", ctx.settings.get().lyric_font_size)>
+                <div id="lyrics-container" class="lyrics-container" style=move || format!("font-size:{}px;", font_size.get())>
                     <div id="line-1" class="line"></div>
                     {move || {
                         let list = lines.get();
@@ -628,12 +641,8 @@ pub fn LyricsPage() -> impl IntoView {
                     <Icon name="arrow-down" />
                 </button>
             </div>
-            <div
-                class="close-button"
-                style="left:24px;"
-                on:click=move |_| toggle_fullscreen(fullscreen)
-            >
-                <button>
+            <div class="close-button fullscreen-button" on:click=move |_| toggle_fullscreen(fullscreen)>
+                <button aria-label=move || if fullscreen.get() { "退出全屏" } else { "全屏" }>
                     {move || if fullscreen.get() {
                         view! { <Icon name="fullscreen-exit" /> }.into_any()
                     } else {
@@ -643,6 +652,20 @@ pub fn LyricsPage() -> impl IntoView {
             </div>
         </div>
     }
+}
+
+fn center_active_line() {
+    let Some(container) = document().get_element_by_id("lyrics-container") else {
+        return;
+    };
+    let Ok(Some(line)) = container.query_selector(".line.highlight") else {
+        return;
+    };
+    // Measure relative to the scrollport, not the page or the toolbar.
+    let viewport = container.get_bounding_client_rect();
+    let line = line.get_bounding_client_rect();
+    let offset = line.top() - viewport.top() + (line.height() - viewport.height()) / 2.0;
+    container.scroll_to_with_x_and_y(0.0, f64::from(container.scroll_top()) + offset);
 }
 
 fn window_selection_empty() -> bool {

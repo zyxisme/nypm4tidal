@@ -2,6 +2,13 @@
 
 用户说明见 [README.md](README.md)，接口与部署见 [API](docs/api-support.md) 和[部署说明](docs/deployment.md)。
 
+## 文档维护与交接（必须按时更新）
+
+- **当轮同步**：构建工具、版本、命令、目录结构、测试入口或长期约束发生变化时，在同一轮修改中更新本文件。每次交接和任务结束前对照实际代码、脚本和验证结果复核一次，不把过期指令留给下次会话。
+- **阶段记录**：长任务每完成一个可验收阶段，或连续工作满 30 分钟且有新进展时，更新根目录 `HANDOFF.md`。用户要求交接时立即更新；达到 78–80 轮或约 180K–200K 输入上下文时，按会话交接规则收尾并停止。阶段记录不替代强制交接。
+- **交接内容**：注明核对日期，保留目标与验收标准、修改文件与关键符号、实际验证结果、未完成事项与下一条指令、约束与已排雷结论五节。区分通过、跳过、失败和未验证，不记录凭据。机器路径和临时产物只记在本机的 `HANDOFF.md`，不要提交该文件。
+- **接手时**：先读完整交接记录和相关代码，再用 `git status --short && git diff --check` 核对现场。已验收的任务不重复执行，不覆盖已有未提交改动。
+
 ## 项目约束
 
 - 音乐服务只接入 TIDAL。保留 YesPlayMusic v0.4.x 的界面和交互，只有登录、设置可按授权方式小幅调整。不引入没有数据来源的入口或模拟数据。
@@ -31,12 +38,16 @@
 
 工具链见 `rust-toolchain.toml`。`wasm-bindgen-cli` 需与 `Cargo.lock` 一致（0.2.130）。使用 Binaryen 120 和 esbuild 0.25.5；旧版 Binaryen 可能破坏 `__wbindgen_externrefs` 表。Linux 静态版还需 musl 工具链。
 
+先检查 `cargo --version`、`rustc --version`、`rustup target list --installed` 和 `command -v wasm-bindgen wasm-opt esbuild`，缺什么才装什么。使用独立数据卷时，先 `df -hP` 确认目录所在文件系统，确保 `CARGO_HOME`、`RUSTUP_HOME`、依赖缓存、构建产物和临时目录在数据卷上，且 `$CARGO_HOME/bin` 在 `PATH` 中。下例 `DEV_ROOT` 指数据卷上的开发目录，本机取值见交接记录。
+
 ```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
+export TMPDIR="${DEV_ROOT:?请先设置数据卷开发目录}/tmp"
+mkdir -p "$TMPDIR"
+# 仅在缺失时执行：rustup target add wasm32-unknown-unknown
+# 仅在缺失时执行：cargo install wasm-bindgen-cli --version 0.2.130 --locked
 cargo xtask web       # 生成 crates/web/dist，再编译服务端
 cargo xtask check     # fmt、原生测试、clippy、WASM 类型检查
-cargo run -p nypm4tidal -- --dist-dir crates/web/dist --data-dir ./data
+cargo run -p nypm4tidal -- --dist-dir crates/web/dist --data-dir "$(mktemp -d)"
 ```
 
 `cargo xtask web` 依次执行 WASM release 构建、wasm-bindgen、wasm-opt、externref 表校验、esbuild 降级与 API 扫描，然后复制静态文件并注入版本。开发时使用 `--dist-dir` 可直接读取重新构建的资源。
@@ -52,18 +63,23 @@ scripts/tls-smoke.sh
 
 ### 浏览器测试
 
+使用已安装的 Chromium 99 和独立测试实例。另开终端时也要设置 `DEV_ROOT`。首次准备浏览器可参考 `scripts/fetch-chrome99.sh`；该脚本目前把下载包写到 `/tmp`，在根分区受限的机器上不要直接运行，压缩包和解压目录都应放在数据卷。
+
 ```bash
-scripts/fetch-chrome99.sh
-npm install --prefix /tmp/e2e ws
-NODE_PATH=/tmp/e2e/node_modules CHROME_PATH=/tmp/chrome99/chrome-linux/chrome \
-  BASE_URL=http://127.0.0.1:3000 node scripts/chrome99-e2e.js
+export TMPDIR="${DEV_ROOT:?请先设置数据卷开发目录}/tmp" OUT_DIR="$DEV_ROOT/e2e-out"
+mkdir -p "$TMPDIR"
+export NODE_PATH="$DEV_ROOT/e2e/node_modules" CHROME_PATH="$DEV_ROOT/chrome99/chrome-linux/chrome"
+node -e 'require("ws")' || npm install --cache "$DEV_ROOT/npm-cache" --prefix "$DEV_ROOT/e2e" ws
+BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 ```
 
-默认检查匿名页面、登录入口、路由、主题和 PWA。使用同一命令时可设置以下环境变量。
+去掉 `E2E_MODE` 时默认检查匿名页面、登录入口、路由、主题和 PWA。使用同一命令时可设置以下环境变量。
 
 - `E2E_MODE=fixtures` 在临时浏览器中拦截 API 请求，验证每日推荐、失效 Mix、音乐库分页、切换账号、混合歌单的位置与重复曲目、收藏和本地静音音频的离线回放。此模式不会修改真实账号。
 - `E2E_MODE=settings` 使用实际设置接口验证旧版迁移、偏好恢复与续播，其他接口使用测试数据。请使用空的临时数据目录。默认浏览器冒烟测试也会修改实例的设置和播放队列。
 - `E2E_MODE=account` 对专用授权实例检查每日推荐、音乐库和私人 FM 页面。要求账号有可用的私人 Mix。此模式不播放音频，不保存账号截图。
+
+修改歌词、下载或下拉框时，运行 `fixtures` 和 `settings` 两种模式。除 DOM 状态外，用 `elementFromPoint` 核对窄屏按钮是否被遮挡，尤其是隐藏歌词后重新开启的按钮。歌词只滚动自身容器，下载卡片的播放按钮与封面保持居中。Chromium 99 的 Linux headless 测试已禁用软件光栅器；验证浏览器原生全屏进入和退出需使用有窗口的 Chromium（可用 Xvfb）。
 
 仅在专用测试实例已获播放授权、且具备所测内容的使用权限时启用 `E2E_LOGGED_IN=1`。不要在自动化中填写真实凭据。
 

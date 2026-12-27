@@ -67,7 +67,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'nypm-chrome99-'));
   const chromeArgs = [
     '--headless',
-    ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+    // Avoid the Chromium 99 SwiftShader/PartitionAlloc crash on headless Linux.
+    ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-software-rasterizer'] : []),
     `--user-data-dir=${profile}`,
     '--disable-gpu',
     '--disable-dev-shm-usage',

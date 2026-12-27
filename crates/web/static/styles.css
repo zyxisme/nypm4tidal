@@ -90,6 +90,36 @@ button {
   font-family: inherit;
 }
 
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 30px 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+  border: 1px solid var(--color-secondary-bg-for-transparent);
+  border-radius: 8px;
+  color: var(--color-text);
+  background-color: var(--color-secondary-bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237a7a7b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  cursor: pointer;
+}
+select:hover {
+  border-color: var(--color-primary);
+  background-color: var(--color-primary-bg-for-transparent);
+}
+select:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+select option {
+  color: var(--color-text);
+  background: var(--color-body-bg);
+}
+
 button {
   background: none;
   border: none;
@@ -2833,7 +2863,8 @@ nav .right-part .avatar:hover {
   gap: 24px;
 }
 .downloads-page .download-heading > .cover {
-  flex: 0 0 clamp(112px, 12vw, 160px);
+  flex: none;
+  width: 128px;
 }
 .downloads-page .download-heading .byline {
   font-size: 18px;
@@ -2906,23 +2937,11 @@ nav .right-part .avatar:hover {
   border-radius: 8px;
   padding: 0 4px;
 }
-.downloads-page .download-sort select,
-.downloads-page .download-sort button {
-  border: none;
-  color: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  height: 32px;
-  background: transparent;
-  padding: 0 8px;
-}
-.downloads-page .download-sort option {
-  color: var(--color-text);
-  background: var(--color-body-bg);
-}
 .downloads-page .download-sort button {
   font-size: 18px;
+  font-weight: 600;
+  height: 32px;
+  padding: 0 8px;
   border-left: 1px solid var(--color-secondary-bg-for-transparent);
 }
 .downloads-page .search-box .container {
@@ -2933,10 +2952,14 @@ nav .right-part .avatar:hover {
   outline-offset: 2px;
 }
 .downloads-page .download-grid {
-  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
   gap: 32px 24px;
 }
 .download-grid .item {
+  /* The play button and checkbox are positioned relative to the card. */
+  width: 100%;
+  max-width: 144px;
+  justify-self: center;
   position: relative;
 }
 .download-grid .open-group {
@@ -3209,6 +3232,12 @@ nav .right-part .avatar:hover {
     flex-wrap: wrap;
     gap: 12px;
   }
+  .downloads-page .download-heading {
+    gap: 16px;
+  }
+  .downloads-page .download-heading > .cover {
+    width: 96px;
+  }
   .downloads-page .downloads-toolbar .buttons {
     flex-wrap: wrap;
     gap: 8px;
@@ -3337,22 +3366,15 @@ nav .right-part .avatar:hover {
   opacity: 0.7;
 }
 .settings-page select {
-  min-width: 192px;
-  max-width: 600px;
-  font-weight: 600;
-  border: none;
-  padding: 8px 12px;
-  border-radius: 8px;
-  color: var(--color-text);
-  background: var(--color-secondary-bg);
-  appearance: none;
-  -webkit-appearance: none;
-  cursor: pointer;
+  width: 192px;
+  height: 36px;
+  max-width: 100%;
 }
-.settings-page select:focus {
-  outline: none;
-  color: var(--color-primary);
-  background: var(--color-primary-bg);
+@media (max-width: 460px) {
+  .settings-page .item {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 }
 .settings-page button {
   color: var(--color-text);
@@ -3768,7 +3790,9 @@ nav .right-part .avatar:hover {
   bottom: 0;
   z-index: 200;
   background: var(--color-body-bg);
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto minmax(0, 1fr);
   clip: rect(auto, auto, auto, auto);
   transition: transform 0.4s;
 }
@@ -3830,21 +3854,26 @@ nav .right-part .avatar:hover {
   pointer-events: none;
 }
 .lyrics-page .left-side {
-  flex: 1;
+  grid-area: 1 / 1 / -1 / 2;
   display: flex;
   justify-content: flex-end;
-  margin-right: 32px;
-  margin-top: 24px;
-  align-items: center;
-  transition: all 0.5s;
+  margin: 24px 32px 24px 16px;
   z-index: 1;
 }
+.lyrics-page .left-side > div {
+  width: max(304px, 54vh);
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
 .lyrics-page .left-side .date {
-  max-width: 54vh;
-  margin: 24px 0;
+  flex: none;
+  margin-bottom: 16px;
   color: var(--color-text);
   text-align: center;
-  font-size: 4rem;
+  font-size: min(4rem, 8vh);
   font-weight: 600;
   opacity: 0.88;
   display: -webkit-box;
@@ -3853,9 +3882,14 @@ nav .right-part .avatar:hover {
   overflow: hidden;
 }
 .lyrics-page .left-side .controls {
-  max-width: 54vh;
+  width: 100%;
+  flex: none;
   margin-top: 24px;
   color: var(--color-text);
+}
+.lyrics-page .left-side .controls .track-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .lyrics-page .left-side .controls .title {
   margin-top: 8px;
@@ -3971,20 +4005,21 @@ nav .right-part .avatar:hover {
   width: 22px;
 }
 .lyrics-page .lyric-toolbar {
-  position: absolute;
-  top: 28px;
-  right: 84px;
+  /* Keep the toggle available even when the lyric column is hidden. */
+  grid-area: 1 / 1 / 2 / -1;
+  justify-self: end;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
-  z-index: 2;
+  margin: 26px 84px 8px;
   border-radius: 12px;
   background: var(--color-navbar-bg);
   backdrop-filter: blur(16px);
   padding: 4px;
+  z-index: 2;
 }
 .lyric-toolbar button,
-.lyric-toolbar select,
 .lyrics-empty button {
   background: transparent;
   color: var(--color-text);
@@ -3996,9 +4031,9 @@ nav .right-part .avatar:hover {
   border-radius: 8px;
   cursor: pointer;
 }
-.lyric-toolbar option {
-  background: var(--color-body-bg);
-  color: var(--color-text);
+.lyric-toolbar select {
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 .lyric-toolbar button[aria-pressed="true"],
 .lyrics-empty button {
@@ -4009,12 +4044,10 @@ nav .right-part .avatar:hover {
   opacity: 0.36;
   cursor: default;
 }
-.lyric-toolbar button:enabled:hover,
-.lyric-toolbar select:hover {
+.lyric-toolbar button:enabled:hover {
   box-shadow: inset 0 0 0 1px currentColor;
 }
-.lyric-toolbar button:focus-visible,
-.lyric-toolbar select:focus-visible {
+.lyric-toolbar button:focus-visible {
   outline: 2px solid currentColor;
 }
 .lyrics-page.cover-only .lyric-toolbar > :not(.toggle-lyrics),
@@ -4022,43 +4055,36 @@ nav .right-part .avatar:hover {
   display: none;
 }
 .lyrics-page.cover-only .left-side {
+  grid-area: 2 / 1 / -1 / -1;
   display: flex;
   justify-content: center;
-  margin-right: 0;
+  margin: 0 16px 20px;
 }
 .lyrics-page .left-side .cover {
-  position: relative;
+  width: min(100%, 54vh);
+  aspect-ratio: 1;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
 }
-.lyrics-page .left-side .cover .cover-container {
-  position: relative;
+.lyrics-page .left-side .cover-container {
+  height: 100%;
+  aspect-ratio: 1;
+  min-width: 0;
 }
 .lyrics-page .left-side .cover img {
-  border-radius: 0.75em;
-  width: min(54vh, calc(100vw - 32px));
-  height: min(54vh, calc(100vw - 32px));
-  user-select: none;
-  object-fit: cover;
+  height: 100%;
   border: none;
 }
-.lyrics-page .left-side .cover .shadow {
-  position: absolute;
-  top: 12px;
-  height: min(54vh, calc(100vw - 32px));
-  width: min(54vh, calc(100vw - 32px));
-  filter: blur(16px) opacity(0.6);
-  transform: scale(0.92, 0.96);
-  z-index: -1;
-  background-size: cover;
-  border-radius: 0.75em;
-}
 .lyrics-page .right-side {
-  flex: 1;
+  grid-area: 2 / 2 / -1 / -1;
   font-weight: 600;
   color: var(--color-text);
   margin-right: 24px;
   z-index: 0;
   min-width: 0;
   position: relative;
+  overflow: hidden;
 }
 .lyrics-loading,
 .lyrics-empty {
@@ -4074,17 +4100,26 @@ nav .right-part .avatar:hover {
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding-left: 78px;
+  padding-left: min(6vw, 78px);
   max-width: 460px;
   overflow-y: auto;
-  -webkit-mask-image: linear-gradient(transparent 70px, black 118px, black 91%, transparent);
-  transition: 0.5s;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scroll-behavior: smooth;
+  -webkit-mask-image: linear-gradient(transparent, black 12%, black 88%, transparent);
   scrollbar-width: none;
 }
 .lyrics-page .right-side .lyrics-container::-webkit-scrollbar {
   display: none;
 }
+@media (prefers-reduced-motion: reduce) {
+  .lyrics-page .right-side .lyrics-container {
+    scroll-behavior: auto;
+  }
+}
 .lyrics-page .right-side .lyrics-container .line {
+  flex: none;
+  overflow-wrap: anywhere;
   margin: 2px 0;
   padding: 12px 18px;
   transition: 0.5s;
@@ -4106,15 +4141,12 @@ nav .right-part .avatar:hover {
   transition: all 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94);
   display: inline-block;
 }
-.lyrics-page .right-side .lyrics-container .line#line-1:hover,
-.lyrics-page .right-side .lyrics-container .line#line-end:hover {
-  background: unset;
-}
-.lyrics-page .right-side .lyrics-container .line#line-end {
-  flex-shrink: 0;
-  height: 50vh;
+.lyrics-page .right-side .lyrics-container #line-1,
+.lyrics-page .right-side .lyrics-container #line-end {
+  height: 50%;
   margin: 0;
   padding: 0;
+  pointer-events: none;
 }
 .lyrics-page .right-side .lyrics-container .line.highlight .content {
   transform: scale(1);
@@ -4133,9 +4165,6 @@ nav .right-part .avatar:hover {
 .lyrics-page .right-side .lyrics-container .line.untimed .content span,
 .lyrics-page .right-side .lyrics-container .line.highlight .content span {
   opacity: 0.98;
-}
-.lyrics-page .right-side .lyrics-container .line:first-child {
-  margin-top: 50vh;
 }
 .lyrics-page .close-button {
   position: fixed;
@@ -4159,6 +4188,10 @@ nav .right-part .avatar:hover {
   height: 22px;
   width: 22px;
 }
+.lyrics-page .fullscreen-button {
+  right: auto;
+  left: 24px;
+}
 .lyrics-page .close-button:hover {
   background: var(--color-secondary-bg-for-transparent);
   opacity: 0.88;
@@ -4174,13 +4207,17 @@ nav .right-part .avatar:hover {
 .lyrics-page[data-theme='dark'] .volume-slider {
   --slider-fill: #fff;
 }
-@media (max-aspect-ratio: 10/9) {
+@media (max-aspect-ratio: 10/9), (max-width: 700px) {
   .lyrics-page .left-side {
     display: none;
   }
+  .lyrics-page .right-side {
+    grid-column: 1 / -1;
+    margin: 0 12px;
+  }
   .lyrics-page .right-side .lyrics-container {
-    max-width: 100%;
-    padding-left: 24px;
+    max-width: none;
+    padding-left: 0;
   }
 }
 @media (max-width: 460px) {
@@ -4188,16 +4225,22 @@ nav .right-part .avatar:hover {
     top: 12px;
     right: 8px;
   }
-  .lyrics-page .close-button:last-child {
-    left: 8px !important;
+  .lyrics-page .fullscreen-button {
+    left: 8px;
   }
   .lyrics-page .lyric-toolbar {
-    top: 14px;
-    right: 56px;
-    max-width: calc(100% - 120px);
+    gap: 2px;
+    margin: 14px 56px 8px;
+    box-sizing: border-box;
+    max-width: calc(100% - 112px);
+  }
+  .lyric-toolbar button {
+    padding: 0 7px;
   }
   .lyric-toolbar select {
-    min-width: 0;
+    padding-left: 6px;
+    padding-right: 22px;
+    background-position: right 6px center;
   }
 }
 @media screen and (min-width: 1200px) {
@@ -4356,6 +4399,10 @@ html[data-text-only],
   font-size: 15px;
   margin-right: 8px;
 }
+[data-text-only] #app select {
+  appearance: auto;
+  padding-right: 4px;
+}
 [data-text-only] #app .toggle input {
   opacity: 0 !important;
 }
@@ -4432,6 +4479,9 @@ html[data-text-only],
   width: auto;
   height: auto;
 }
+[data-text-only] #app .download-grid .item {
+  max-width: none;
+}
 [data-text-only] #app .download-grid .open-group {
   min-width: 0;
   flex: 1;
@@ -4499,10 +4549,8 @@ html[data-text-only],
 [data-text-only] #app .player .volume-bar { flex-shrink: 0; }
 [data-text-only] #app .lyrics-page .left-side .top-part { flex-direction: column; }
 [data-text-only] #app .lyrics-page .top-right { margin-top: 12px; }
-[data-text-only] #app .lyrics-page .close-button { width: auto; min-width: 44px; }
+[data-text-only] #app .lyrics-page .close-button button { white-space: normal; }
 [data-text-only] #app .lyrics-page .lyrics-container {
-  margin-top: 84px;
-  height: calc(100% - 84px);
   padding-left: 0;
 }
 @media (max-width: 960px) {

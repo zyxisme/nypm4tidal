@@ -134,6 +134,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     expect(await evaluate("document.querySelector('.player .play').innerText === '播放' && document.querySelector('nav .account-menu').innerText === '菜单'"), 'player and account controls have readable labels');
     await evaluate("document.querySelector('.player .lyrics-button').click()");
     await wait("document.querySelector('#lyric-line-0')?.textContent.includes('时钟') && " + textMode(white, black), 'lyrics remain readable without the cover');
+    await wait(lyricsToolbar(4), 'text-only fullscreen button does not cover the lyrics controls');
     await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
     await select('dark', 'text-dark');
     await wait(read + ".then(({settings:s})=>s.appearance==='text-dark' && s.themeColor==='forest' && s.lyricsBackground==='dynamic' && s.nyancatStyle)", 'text appearance saves without overwriting graphics preferences');
@@ -266,12 +267,21 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await wait(first + "?.textContent.includes('時計')", 'open lyrics from player');
   await wait(first + "?.textContent.includes('时钟') && " + first + ".textContent.includes('tokei')", 'translation and reading match their timestamps, including reordered lines');
   expect(await evaluate("document.querySelector('.lyrics-page .lyric-source').selectedOptions[0].textContent.includes('网易云')"), 'automatic mode names the actual provider');
-  await send('Emulation.setDeviceMetricsOverride', { width: 768, height: 720, deviceScaleFactor: 1, mobile: false });
-  await sleep(450);
-  expect(await evaluate("[...document.querySelectorAll('.lyric-toolbar > *')].length === 4 && [...document.querySelectorAll('.lyric-toolbar > *')].every(el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + 10, r.y + 10)); })"), 'lyrics controls remain clickable when album art is hidden');
+  const centered = `(() => {
+    const box = document.querySelector('#lyrics-container').getBoundingClientRect();
+    const line = document.querySelector('#lyrics-container .highlight')?.getBoundingClientRect();
+    return line && Math.abs(line.y + line.height / 2 - box.y - box.height / 2) < 2;
+  })()`;
+  await evaluate("window.progressInput = document.querySelector('.lyrics-slider')");
+  await wait(centered, 'active lyric centered within its own scroll area');
+  expect(await evaluate(styledSelect('.lyric-toolbar select')), 'lyrics source has dropdown styling');
+  for (const width of [768, 320]) {
+    await viewport(send, width);
+    await wait(lyricsToolbar(4), 'lyrics controls are clickable above lyrics at ' + width);
+  }
   await evaluate("document.querySelector('.lyrics-page .toggle-lyrics')?.click()");
   await wait("document.querySelector('.lyrics-page .right-side').offsetWidth === 0 && document.querySelector('.lyrics-page .left-side').offsetWidth > 0", 'hide lyrics to show cover and controls', 1500);
-  await viewport(send, 320);
+  expect(await evaluate(lyricsToolbar(1)), 'show lyrics toggle remains clickable in cover mode');
   expect(await evaluate(`[...document.querySelectorAll('.lyrics-page .left-side img, .lyrics-page .left-side button')].every(el => {
     const r = el.getBoundingClientRect();
     return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
@@ -285,6 +295,8 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await wait("!" + first + ".textContent.includes('时钟') && " + first + ".textContent.includes('tokei')", 'hide translation independently');
   await toggle('toggle-romaji');
   await wait(first + ".textContent === '時計です'", 'original lyrics only');
+  await wait(centered, 'active lyric re-centered after hiding translation and reading');
+  expect(await evaluate("progressInput?.isConnected"), 'playback and lyric updates keep the seek slider mounted');
   await toggle('toggle-translation');
   await toggle('toggle-romaji');
   const source = value => evaluate(`(() => {
@@ -335,9 +347,30 @@ async function viewport(send, width) {
   await send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });
 }
 
+function lyricsToolbar(count) {
+  return `(() => {
+    const toolbar = document.querySelector('.lyric-toolbar');
+    const controls = [...toolbar.children].filter(el => el.offsetWidth);
+    const box = document.querySelector('#lyrics-container').getBoundingClientRect();
+    if (box.height && toolbar.getBoundingClientRect().bottom > box.top) return false;
+    return controls.length === ${count} && controls.every(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+  })()`;
+}
+
+function styledSelect(selector) {
+  return `(() => {
+    const style = getComputedStyle(document.querySelector('${selector}'));
+    return style.appearance === 'none' && style.backgroundImage !== 'none' && parseFloat(style.paddingRight) >= 20;
+  })()`;
+}
+
 async function checkSearch({ send, evaluate, goto, wait, sleep, expect }) {
   await goto('/settings', 600);
   await wait("!!document.querySelector('.settings-page select')", 'settings ready for keyboard input');
+  expect(await evaluate(styledSelect('.settings-page select')), 'settings have dropdown styling');
   expect(await evaluate(`['.settings-page select', 'nav button'].every(selector =>
     document.querySelector(selector).dispatchEvent(new KeyboardEvent('keydown',
       { code: 'Space', key: ' ', bubbles: true, cancelable: true })))`), 'Space belongs to focused buttons and selects');
@@ -463,6 +496,14 @@ async function checkDownloads({ send, evaluate, wait, expect }) {
   })()`);
   expect(await evaluate(cards + "[0].textContent.includes('3 / 6 首')"), 'partial album reports its downloaded count');
   await wait(cards + "[0].querySelector('img').naturalWidth === 64", 'album cover loads from the local database');
+  const compactArtwork = `[...document.querySelectorAll('.download-grid .item')].every(item => {
+    const cover = item.querySelector('img').getBoundingClientRect();
+    const play = item.querySelector('.group-play').getBoundingClientRect();
+    return cover.width > 0 && cover.width <= 144 && Math.abs(cover.width - cover.height) < 1 &&
+      Math.abs(cover.y + cover.height / 2 - play.y - play.height / 2) < 1;
+  })`;
+  expect(await evaluate(compactArtwork), 'album covers stay compact with centered play buttons');
+  expect(await evaluate(styledSelect('.download-sort select')), 'download sort has dropdown styling');
   for (const width of [768, 375, 320]) {
     await viewport(send, width);
     expect(await evaluate(`(() => {
@@ -488,6 +529,10 @@ async function checkDownloads({ send, evaluate, wait, expect }) {
   await click('.downloads-toolbar .grey');
   await click('.cover-row .item button');
   await wait("Array.from(" + rows + ", e => e.textContent).join(',') === 'Song 8,Song 10,Song 7'", 'album detail contains only offline tracks in disc order');
+  expect(await evaluate("document.querySelector('.download-heading img').offsetWidth === 128"), 'album detail cover is compact');
+  await viewport(send, 320);
+  expect(await evaluate("document.querySelector('.download-heading img').offsetWidth === 96"), 'album detail cover fits narrow screens');
+  await send('Emulation.clearDeviceMetricsOverride');
   await click('.downloads-toolbar .blue');
   await wait(player + ".list.join(',') === '8,10,7'", 'play album uses only its downloads');
   await evaluate('history.back()');
@@ -512,6 +557,7 @@ async function checkDownloads({ send, evaluate, wait, expect }) {
   await tab(2);
   await wait(cards + '.length === 3', 'artist view includes each collaborator and legacy credits');
   await wait("Array.from(" + cards + ").some(e => e.querySelector('img').naturalWidth === 64)", 'artist portraits load from the local database');
+  expect(await evaluate(compactArtwork), 'artist portraits stay compact with centered play buttons');
   await click('.downloads-toolbar .blue');
   await wait(player + ".list.slice().sort((a,b) => a-b).join(',') === '6,7,8,9,10'", 'play all deduplicates shared artist credits');
   await click('.downloads-toolbar .grey');

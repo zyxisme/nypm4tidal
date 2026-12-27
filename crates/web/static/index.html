@@ -63,6 +63,21 @@
     <noscript>
       <strong>很抱歉，nypm4tidal 需要启用 JavaScript 才能正常使用。</strong>
     </noscript>
+    <script>
+      // Shaka Player currently references Promise.withResolvers(), which was
+      // added after Chrome 99.  Keep the published web build usable on the
+      // supported browser without changing the vendored player bundle.
+      if (!Promise.withResolvers) {
+        Promise.withResolvers = function () {
+          var resolve, reject;
+          var promise = new Promise(function (res, rej) {
+            resolve = res;
+            reject = rej;
+          });
+          return { promise: promise, resolve: resolve, reject: reject };
+        };
+      }
+    </script>
     <script type="module">
       import init from '/nypm4tidal.js?v=__BUILD_VERSION__';
       init().catch(function (e) {
