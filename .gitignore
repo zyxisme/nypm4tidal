@@ -2,6 +2,7 @@
 /crates/web/dist
 /data
 /HANDOFF.md
+/TEST_SERVER.local.md
 .DS_Store
 .idea
 .vscode

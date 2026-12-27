@@ -89,3 +89,20 @@ location / {
 - 所有客户端共用数据目录中的 `settings.json`，其中包括播放队列和进度。升级后如需导入旧浏览器的偏好，请先用该浏览器从原地址打开新版页面。服务端已有记录时不会再导入。退出账号会保留设置和播放队列。
 - 离线内容保存在当前来源的 `nypm4tidal` IndexedDB。切换协议、域名或端口后，浏览器不会共享下载。退出服务端账号不会清理本地下载。
 - Service Worker 需要 HTTPS 或受信任的本机来源，仅管理应用静态资源，不保存 API 响应。浏览器清理站点数据或存储空间不足仍有可能丢失本地内容。
+
+### 用命令更新 systemd 服务
+
+适用于上面的 systemd 部署，程序路径为 `/usr/local/bin/nypm4tidal`，健康检查地址为 `http://127.0.0.1:3000/api/health`。在服务器上以 root 执行，需要 Python 3.9 或更高版本、curl 和 runuser。
+
+```bash
+# 首次安装更新命令时，在项目根目录执行一次
+install -m 0755 scripts/update.py /usr/local/bin/nypm4tidal-update
+
+# 日常使用时按需选择一条
+nypm4tidal-update --check    # 查看当前版本和最新正式版
+nypm4tidal-update            # 更新至 GitHub 最新正式版
+nypm4tidal-update v0.2.0     # 指定版本，可降级
+nypm4tidal-update --rollback # 离线切换回上一次成功更新前的版本
+```
+
+同版本会跳过重启。更新命令先核对发布包的 SHA256，再替换程序并重启服务。如果重启失败或健康检查未返回目标版本，脚本会恢复原程序并重新启动。首次成功切换后，上一版程序保存在 `/usr/local/bin/.nypm4tidal.previous`。更新和回退都只替换程序，保留服务配置和数据目录，无法回退数据格式变更。
