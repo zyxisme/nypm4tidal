@@ -19,3 +19,8 @@ node_modules
 
 # local UI reference copies
 docs/reference/
+
+# local build and packaging artifacts
+/.cargo-target/
+/.codex/
+TidalWatch-*.apk
