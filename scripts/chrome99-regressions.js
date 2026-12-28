@@ -336,7 +336,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate("document.querySelector('nav a[href=\"/downloads\"]').click()");
   await wait("!!document.querySelector('[title=取消下载]')", 'download is cancellable');
   await evaluate("document.querySelector('[title=取消下载]').click(); releaseDownloadLyrics()");
-  await wait("!document.querySelector('.download-task-row') && " + stores + ".then(s => s === '0,0,0')",
+  await wait("!document.querySelector('.download-task-row') && " + stores + ".then(s => s === '0,0,0,0')",
     'cancelled download leaves no task or file');
   await goto('/playlist/one-list', 700);
   await wait(rows + '.length === 1', 'playlist ready to retry interrupted download');
@@ -354,12 +354,14 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate(rows + "[0].dispatchEvent(new MouseEvent('contextmenu', {bubbles:true}))");
   await wait('!!' + action('下载'), 'download action available after cancel');
   await evaluate(action('下载') + '.click()');
-  await wait("window.didAbort && " + stores + ".then(s => s === '0,0,1')", 'aborted commit is retryable, with no orphan metadata');
+  await wait("window.didAbort && " + stores + ".then(s => s === '0,0,0,1')", 'aborted commit is retryable, with no orphan download data');
   await goto('/downloads?view=songs&case=stream-first', 700);
   await wait("!!document.querySelector('.download-task-row.failed [title=重试]')", 'failed task survives reload');
   await evaluate("document.querySelector('[title=重试]').click()");
   await wait("document.querySelector('.track.downloads .download-meta')?.textContent.includes('Lossless · 8 bit · 8 kHz')",
     'retried download commits and shows stored resolution');
+  await wait("(" + cachedLyric.toString() + ")(7).then(p => p?.lrc?.lyric?.includes('時計'))",
+    'retried download commits lyrics to the local cache');
   await evaluate("document.querySelector('.track.downloads').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))");
   await wait('!!' + action('播放'), 'download context action available with an empty queue');
   await evaluate(action('播放') + '.click()');
@@ -491,13 +493,33 @@ async function downloadState() {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
-  const names = ['audio', 'meta', 'tasks'];
+  const names = ['audio', 'meta', 'lyrics', 'tasks'];
   const tx = db.transaction(names);
   const counts = names.map(name => tx.objectStore(name).count());
   db.close();
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve(counts.map(req => req.result).join());
     tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function cachedLyric(songId) {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open('nypm4tidal');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['lyrics']);
+    const request = tx.objectStore('lyrics').get(String(songId));
+    request.onsuccess = () => {
+      try {
+        resolve(request.result ? JSON.parse(request.result) : null);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    request.onerror = () => reject(request.error);
   });
 }
 

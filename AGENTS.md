@@ -95,3 +95,7 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 未经要求不要提交、打标签、推送或发布。
 
 本地 `docs/reference/YesPlayMusic/` 为界面对照资料，不参与构建或提交。
+
+### 最近一次工作
+
+已切回 `main` 并修复下载歌词缓存：歌词与音频、元数据在同一 IndexedDB 事务中提交，补充了回归检查。WASM 检查与项目校验已通过；浏览器冒烟测试因本机未安装 Chromium 未运行。

@@ -490,15 +490,9 @@ async fn perform_download(
         track,
         album_info,
     };
-    if let Err(e) = cache::put_download(&audio, &meta, Some(&signal)).await {
-        return Err(DownloadError::Other(format!("写入下载缓存失败：{e}")));
-    }
-    if !signal.aborted()
-        && let Some(json) = lyric_payload
-            .as_ref()
-            .and_then(|p| serde_json::to_value(p).ok())
+    if let Err(e) = cache::put_download(&audio, &meta, lyric_payload.as_ref(), Some(&signal)).await
     {
-        let _ = cache::put_lyric(song_id, &json).await;
+        return Err(DownloadError::Other(format!("写入下载缓存失败：{e}")));
     }
     if !signal.aborted()
         && let Some(bytes) = cover_bytes

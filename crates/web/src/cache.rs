@@ -404,18 +404,35 @@ async fn write_transaction(
 pub async fn put_download(
     audio: &[u8],
     meta: &SongMeta,
+    lyric: Option<&shared::LyricPayload>,
     signal: Option<&web_sys::AbortSignal>,
 ) -> Result<(), String> {
     let json = serde_json::to_string(meta).map_err(|e| e.to_string())?;
+    let lyric_json = lyric
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let db = open_db().await?;
     let key = JsValue::from_str(&meta.id.to_string());
-    write_transaction(&db, &[STORE_AUDIO, STORE_META], signal, |tx| {
-        tx.object_store(STORE_AUDIO)?
-            .put_with_key(&js_sys::Uint8Array::from(audio), &key)?;
-        tx.object_store(STORE_META)?
-            .put_with_key(&JsValue::from_str(&json), &key)?;
-        Ok(())
-    })
+    // Keep the lyric with the audio and metadata in the same commit. A
+    // separate request can succeed before its transaction is committed, or
+    // be skipped after cancellation, leaving a download without its lyrics.
+    write_transaction(
+        &db,
+        &[STORE_AUDIO, STORE_META, STORE_LYRICS],
+        signal,
+        |tx| {
+            tx.object_store(STORE_AUDIO)?
+                .put_with_key(&js_sys::Uint8Array::from(audio), &key)?;
+            tx.object_store(STORE_META)?
+                .put_with_key(&JsValue::from_str(&json), &key)?;
+            if let Some(lyric_json) = lyric_json.as_deref() {
+                tx.object_store(STORE_LYRICS)?
+                    .put_with_key(&JsValue::from_str(lyric_json), &key)?;
+            }
+            Ok(())
+        },
+    )
     .await
 }
 
@@ -477,7 +494,14 @@ pub async fn get_lyric(id: i64) -> Result<Option<serde_json::Value>, String> {
 
 pub async fn put_lyric(id: i64, payload: &serde_json::Value) -> Result<(), String> {
     let db = open_db().await?;
-    put_json_in(&db, STORE_LYRICS, &id.to_string(), payload).await
+    let json = serde_json::to_string(payload).map_err(|e| e.to_string())?;
+    let key = JsValue::from_str(&id.to_string());
+    write_transaction(&db, &[STORE_LYRICS], None, |tx| {
+        tx.object_store(STORE_LYRICS)?
+            .put_with_key(&JsValue::from_str(&json), &key)?;
+        Ok(())
+    })
+    .await
 }
 
 pub async fn get_cover(album_id: i64) -> Result<Option<Vec<u8>>, String> {
