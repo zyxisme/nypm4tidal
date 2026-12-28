@@ -492,18 +492,6 @@ pub async fn get_lyric(id: i64) -> Result<Option<serde_json::Value>, String> {
     get_json_in(&db, STORE_LYRICS, &id.to_string()).await
 }
 
-pub async fn put_lyric(id: i64, payload: &serde_json::Value) -> Result<(), String> {
-    let db = open_db().await?;
-    let json = serde_json::to_string(payload).map_err(|e| e.to_string())?;
-    let key = JsValue::from_str(&id.to_string());
-    write_transaction(&db, &[STORE_LYRICS], None, |tx| {
-        tx.object_store(STORE_LYRICS)?
-            .put_with_key(&JsValue::from_str(&json), &key)?;
-        Ok(())
-    })
-    .await
-}
-
 pub async fn get_cover(album_id: i64) -> Result<Option<Vec<u8>>, String> {
     let db = open_db().await?;
     get_bytes_in(&db, STORE_COVERS, &album_id.to_string()).await
