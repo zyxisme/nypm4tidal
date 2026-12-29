@@ -243,20 +243,6 @@ async fn lrclib(http: &Client, url: &str, song: &Song<'_>) -> Result<LyricPayloa
 
 // Score complete sets from a single provider. Combining versions from different
 // releases can put every translation on the wrong line.
-fn rank(payload: &LyricPayload) -> (bool, u8, bool, u8) {
-    let lines = payload.lines();
-    let synced = lines.first().is_some_and(|l| l.time_ms.is_some());
-    let extras = u8::from(lines.iter().any(|l| l.translation.is_some()))
-        + u8::from(lines.iter().any(|l| l.romaji.is_some()));
-    let priority = match payload.source {
-        Some(Source::Tidal) => 3,
-        Some(Source::Netease) => 2,
-        Some(Source::Qq) => 1,
-        _ => 0,
-    };
-    (!lines.is_empty(), extras, synced, priority)
-}
-
 pub async fn lookup(state: &AppState, id: i64, source: Source) -> Result<LyricPayload> {
     use futures::{StreamExt, stream};
     let metadata = tokio::sync::OnceCell::new();
@@ -289,14 +275,14 @@ pub async fn lookup(state: &AppState, id: i64, source: Source) -> Result<LyricPa
     // A timeout keeps the best complete response received so far. LRCLIB
     // supplies originals, so only consult it if we still need synced text.
     let mut best = LyricPayload::default();
-    let mut score = rank(&best);
+    let mut score = best.rank();
     let _ = timeout(deadline, async {
         let mut replies = stream::iter([Source::Tidal, Source::Netease, Source::Qq])
             .map(fetch)
             .buffer_unordered(3);
         while let Some(result) = replies.next().await {
             let Ok(candidate) = result else { continue };
-            let new_score = rank(&candidate);
+            let new_score = candidate.rank();
             if new_score.0 && new_score > score {
                 best = candidate;
                 score = new_score;
@@ -309,7 +295,7 @@ pub async fn lookup(state: &AppState, id: i64, source: Source) -> Result<LyricPa
             && !score.2
             && let Ok(candidate) = fetch(Source::Lrclib).await
             && candidate.lrc.is_some()
-            && rank(&candidate) > score
+            && candidate.rank() > score
         {
             best = candidate;
         }
@@ -405,6 +391,6 @@ mod tests {
         assert_eq!(q.lines()[0].content, "駅です");
         assert_eq!(q.lines()[0].translation.as_deref(), Some("是车站"));
         assert_eq!(l.lines()[0].time_ms, Some(1000));
-        assert!(rank(&n) > rank(&q) && rank(&q) > rank(&l));
+        assert!(n.rank() > q.rank() && q.rank() > l.rank());
     }
 }

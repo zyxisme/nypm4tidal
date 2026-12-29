@@ -3439,6 +3439,17 @@ nav .right-part .avatar:hover {
   font-weight: 600;
   font-size: 16px;
 }
+.settings-page .lyric-backfill {
+  gap: 12px;
+}
+.settings-page .lyric-backfill button {
+  white-space: nowrap;
+}
+.settings-page .lyric-backfill button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
 .settings-page .downloads-panel {
   margin: 8px 0 24px;
   padding: 16px 20px;

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::channel::oneshot;
 use futures::future::{Either, select};
+use futures::stream::{FuturesUnordered, StreamExt};
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -73,6 +74,7 @@ thread_local! {
     /// Identifies this tab. Persisted tasks carry it so another tab can tell
     /// whether the owner is still running.
     static TAB_ID: RefCell<String> = RefCell::new(String::new());
+    static LYRIC_BACKFILL: RefCell<Option<web_sys::AbortController>> = const { RefCell::new(None) };
     static CLEAR_EPOCH: Cell<u64> = const { Cell::new(0) };
     /// Abort handles of running downloads, by song id.
     static RUNNING: RefCell<HashMap<i64, web_sys::AbortController>> = RefCell::new(HashMap::new());
@@ -485,21 +487,16 @@ async fn perform_download(
     // 2. Side resources. None of these is fatal: a song whose cover could
     //    not be fetched is still a complete download.
     let track: shared::Track = track_hint.unwrap_or_else(|| fallback_track(song_id, name, artists));
-    let source = ctx.settings.with_untracked(|s| s.lyric_source);
     let album_id = track.album_id();
-    let mut lyric_payload = None;
+    let mut lyrics = cache::CachedLyrics::default();
+    let mut versions = Vec::new();
     let mut album_info = None;
     let mut cover_bytes = None;
     // Keep each completed result even if another branch never returns.
     // Dropping the pending futures on timeout also handles non-cooperative fetches.
     let _ = network_stage(&signal, EXTRAS_MS, async |request, _| {
         futures::join!(
-            async {
-                lyric_payload = api::fetch_lyric_full_with_signal(song_id, source, Some(request))
-                    .await
-                    .ok()
-                    .filter(|p| p.lrc.is_some());
-            },
+            fetch_missing_lyrics(song_id, &lyrics, &mut versions, request),
             async {
                 album_info = fetch_album_info(album_id, request).await;
             },
@@ -541,8 +538,11 @@ async fn perform_download(
         track,
         album_info,
     };
-    if let Err(e) = cache::put_download(&audio, &meta, lyric_payload.as_ref(), Some(&signal)).await
-    {
+    for version in versions {
+        lyrics.insert(version);
+    }
+    let saved = lyrics.get(shared::LyricSource::Auto).map(|_| &lyrics);
+    if let Err(e) = cache::put_download(&audio, &meta, saved, Some(&signal)).await {
         return Err(DownloadError::Other(format!("写入下载缓存失败：{e}")));
     }
     if !signal.aborted()
@@ -951,6 +951,11 @@ pub fn confirm_remove_download(name: &str) -> bool {
 
 /// Delete every downloaded song.
 pub fn clear_downloads(ctx: &AppCtx) {
+    LYRIC_BACKFILL.with_borrow(|active| {
+        if let Some(controller) = active {
+            controller.abort();
+        }
+    });
     CLEAR_EPOCH.with(|v| v.set(v.get().wrapping_add(1)));
     let ctx = *ctx;
     ctx.download_queue.update(|queue| queue.clear());
@@ -973,39 +978,130 @@ pub fn clear_downloads(ctx: &AppCtx) {
     });
 }
 
-/// A saved copy remains usable offline, including downloads made before source
-/// selection. A manual choice must never silently substitute another provider.
+/// Auto is a selection policy, not a provider. Keep results outside the
+/// future so a slow provider cannot discard faster replies at the deadline.
+async fn fetch_missing_lyrics(
+    id: i64,
+    saved: &cache::CachedLyrics,
+    versions: &mut Vec<shared::LyricPayload>,
+    signal: &AbortSignal,
+) {
+    let mut requests = saved
+        .missing()
+        .map(|source| async move {
+            let payload = api::fetch_lyric_full_with_signal(id, source, Some(signal)).await;
+            (source, payload)
+        })
+        .collect::<FuturesUnordered<_>>();
+    while let Some((source, reply)) = requests.next().await {
+        if let Ok(payload) = reply
+            && payload.source == Some(source)
+            && payload.lrc.is_some()
+        {
+            versions.push(payload);
+        }
+    }
+}
+
+async fn backfill_song(id: i64, signal: &AbortSignal) -> Result<(usize, bool), String> {
+    let saved = cache::get_lyric(id).await?.unwrap_or_default();
+    let missing = saved.missing().count();
+    if missing == 0 {
+        return Ok((0, false));
+    }
+    let mut versions = Vec::new();
+    let _ = network_stage(signal, EXTRAS_MS, async |request, _| {
+        fetch_missing_lyrics(id, &saved, &mut versions, request).await;
+    })
+    .await;
+    if versions.is_empty() || signal.aborted() {
+        return Ok((0, true));
+    }
+    let added = cache::merge_lyrics(id, versions, signal).await?;
+    Ok((added, added < missing))
+}
+
+/// Process one song at a time, with at most one request per missing provider.
+/// The job belongs to the tab, not the lifetime of the settings page.
+pub fn backfill_lyrics(ctx: AppCtx, ids: Vec<i64>) {
+    if ids.is_empty() || ctx.lyric_backfill.get_untracked().is_some() {
+        return;
+    }
+    if !window().navigator().on_line() {
+        ctx.toast("请联网后再补下歌词");
+        return;
+    }
+    let Ok(controller) = web_sys::AbortController::new() else {
+        ctx.toast("无法开始补下歌词");
+        return;
+    };
+    let signal = controller.signal();
+    LYRIC_BACKFILL.with_borrow_mut(|active| *active = Some(controller));
+    let total = ids.len();
+    ctx.lyric_backfill.set(Some((0, total)));
+    spawn_local(async move {
+        let (mut added, mut incomplete, mut failed) = (0, 0, 0);
+        for (index, id) in ids.into_iter().enumerate() {
+            if signal.aborted() || !window().navigator().on_line() {
+                break;
+            }
+            match backfill_song(id, &signal).await {
+                Ok((count, missing)) => {
+                    added += count;
+                    incomplete += usize::from(missing);
+                }
+                Err(_) => failed += 1,
+            }
+            ctx.lyric_backfill.set(Some((index + 1, total)));
+        }
+        LYRIC_BACKFILL.with_borrow_mut(|active| *active = None);
+        ctx.lyric_backfill.set(None);
+        if !signal.aborted() {
+            if added > 0 {
+                ctx.refresh_downloaded_ids();
+            }
+            if !window().navigator().on_line() {
+                ctx.toast(format!("网络已断开，已补下 {added} 份歌词"));
+            } else if failed > 0 {
+                ctx.toast(format!("已补下 {added} 份歌词，{failed} 首读写失败"));
+            } else if incomplete > 0 {
+                ctx.toast(format!(
+                    "已补下 {added} 份歌词，{incomplete} 首仍有未获取的来源"
+                ));
+            } else if added == 0 {
+                ctx.toast("已下载歌曲的歌词来源已齐全");
+            } else {
+                ctx.toast(format!("已补齐全部来源，新增 {added} 份歌词"));
+            }
+        }
+    });
+}
+
+/// A manual choice must never silently substitute another provider.
 pub async fn playback_lyrics(
     id: i64,
     source: shared::LyricSource,
     use_cache: bool,
 ) -> Result<shared::LyricPayload, String> {
-    use shared::LyricSource::{Auto, Tidal};
+    use shared::LyricSource::Auto;
     let mut fallback = None;
     if use_cache
-        && let Some(json) = cache::get_lyric(id).await.unwrap_or(None)
-        && let Ok(saved) = serde_json::from_value::<shared::LyricPayload>(json)
-        && saved.lrc.is_some()
-        && (source == Auto || source == saved.source.unwrap_or(Tidal))
+        && let Ok(Some(lyrics)) = cache::get_lyric(id).await
+        && let Some(saved) = lyrics.get(source)
     {
         if source != Auto
+            || lyrics.missing().next().is_none()
             || (saved.tlyric.is_some() && saved.romalrc.is_some())
-            || !web_sys::window().is_some_and(|w| w.navigator().on_line())
+            || !window().navigator().on_line()
         {
-            return Ok(saved);
+            return Ok(saved.clone());
         }
-        fallback = Some(saved);
+        fallback = Some(saved.clone());
     }
     match api::fetch_lyric_full(id, source).await {
-        Ok(payload) if payload.lrc.is_some() => {
-            // Don't downgrade a cached bilingual version to a plain fallback.
-            let extras = |p: &shared::LyricPayload| {
-                u8::from(p.tlyric.is_some()) + u8::from(p.romalrc.is_some())
-            };
-            Ok(fallback
-                .filter(|saved| extras(saved) >= extras(&payload))
-                .unwrap_or(payload))
-        }
+        Ok(payload) if payload.lrc.is_some() => Ok(fallback
+            .filter(|saved| saved.rank() >= payload.rank())
+            .unwrap_or(payload)),
         other => fallback.map(Ok).unwrap_or(other),
     }
 }

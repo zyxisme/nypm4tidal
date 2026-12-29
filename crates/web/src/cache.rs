@@ -16,6 +16,7 @@ use futures::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use shared::{LyricPayload, LyricSource};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::IdbTransactionMode;
@@ -422,11 +423,59 @@ async fn write_transaction(
     result
 }
 
+/// Keep the best version at the old top level, so a single-source record
+/// needs no migration and older clients can still read the primary lyrics.
+#[derive(Default, Serialize, Deserialize)]
+pub struct CachedLyrics {
+    #[serde(flatten)]
+    best: LyricPayload,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    alternatives: Vec<LyricPayload>,
+}
+
+impl CachedLyrics {
+    pub fn get(&self, source: LyricSource) -> Option<&LyricPayload> {
+        std::iter::once(&self.best)
+            .chain(&self.alternatives)
+            .find(|p| {
+                p.lrc.as_ref().is_some_and(|l| !l.lyric.trim().is_empty())
+                    && (source == LyricSource::Auto
+                        || p.source.unwrap_or(LyricSource::Tidal) == source)
+            })
+    }
+
+    pub fn missing(&self) -> impl Iterator<Item = LyricSource> + '_ {
+        LyricSource::ALL
+            .into_iter()
+            .filter(|&s| s != LyricSource::Auto && self.get(s).is_none())
+    }
+
+    pub fn insert(&mut self, mut payload: LyricPayload) -> bool {
+        let Some(source) = payload.source else {
+            return false;
+        };
+        if source == LyricSource::Auto || self.get(source).is_some() {
+            return false;
+        }
+        let score = payload.rank();
+        if !score.0 {
+            return false;
+        }
+        if score > self.best.rank() {
+            std::mem::swap(&mut self.best, &mut payload);
+        }
+        if payload.lrc.is_some() {
+            self.alternatives.push(payload);
+        }
+        true
+    }
+}
+
 /// A song is only complete once the audio and metadata commit together.
 pub async fn put_download(
     audio: &[u8],
     meta: &SongMeta,
-    lyric: Option<&shared::LyricPayload>,
+    lyric: Option<&CachedLyrics>,
     signal: Option<&web_sys::AbortSignal>,
 ) -> Result<(), String> {
     let json = serde_json::to_string(meta).map_err(|e| e.to_string())?;
@@ -509,9 +558,71 @@ pub async fn get_audio(id: i64) -> Result<Option<Vec<u8>>, String> {
     get_bytes_in(&db, STORE_AUDIO, &id.to_string()).await
 }
 
-pub async fn get_lyric(id: i64) -> Result<Option<serde_json::Value>, String> {
+pub async fn get_lyric(id: i64) -> Result<Option<CachedLyrics>, String> {
     let db = open_db().await?;
     get_json_in(&db, STORE_LYRICS, &id.to_string()).await
+}
+
+/// Re-read inside the write transaction: another tab may have added a
+/// version or removed the download while the network requests were in flight.
+pub async fn merge_lyrics(
+    id: i64,
+    additions: Vec<LyricPayload>,
+    signal: &web_sys::AbortSignal,
+) -> Result<usize, String> {
+    let db = open_db().await?;
+    let key = JsValue::from_str(&id.to_string());
+    let added = Rc::new(std::cell::Cell::new(0));
+    let count = added.clone();
+    let mut on_read = None;
+    write_transaction(
+        &db,
+        &[STORE_AUDIO, STORE_META, STORE_LYRICS],
+        Some(signal),
+        |tx| {
+            let audio = tx.object_store(STORE_AUDIO)?.count_with_key(&key)?;
+            let meta = tx.object_store(STORE_META)?.count_with_key(&key)?;
+            let store = tx.object_store(STORE_LYRICS)?;
+            let request = store.get(&key)?;
+            let read = request.clone();
+            let tx = tx.clone();
+            // Requests run in order. Queue the put synchronously on the last
+            // success event, before IndexedDB can auto-commit.
+            let callback = wasm_bindgen::closure::Closure::<dyn FnMut()>::once(move || {
+                let merge = || -> Result<(), JsValue> {
+                    if audio.result()?.as_f64() != Some(1.0) || meta.result()?.as_f64() != Some(1.0)
+                    {
+                        return Ok(());
+                    }
+                    let value = read.result()?;
+                    let mut saved = if value.is_undefined() {
+                        CachedLyrics::default()
+                    } else {
+                        serde_json::from_str(&value.as_string().ok_or(JsValue::NULL)?)
+                            .map_err(|_| JsValue::NULL)?
+                    };
+                    for payload in additions {
+                        if saved.insert(payload) {
+                            count.set(count.get() + 1);
+                        }
+                    }
+                    if count.get() > 0 {
+                        let json = serde_json::to_string(&saved).map_err(|_| JsValue::NULL)?;
+                        store.put_with_key(&JsValue::from_str(&json), &key)?;
+                    }
+                    Ok(())
+                };
+                if merge().is_err() {
+                    let _ = tx.abort();
+                }
+            });
+            request.set_onsuccess(Some(callback.as_ref().unchecked_ref()));
+            on_read = Some(callback);
+            Ok(())
+        },
+    )
+    .await?;
+    Ok(added.get())
 }
 
 pub async fn get_cover(album_id: i64) -> Result<Option<Vec<u8>>, String> {
@@ -758,11 +869,12 @@ fn value_size(value: &JsValue) -> u64 {
         .map_or(0, |s| s.len() as u64)
 }
 
-/// Total bytes held by downloads: audio, lyrics, covers and stored images.
-pub async fn storage_usage() -> Result<u64, String> {
+/// The verified download list already has audio sizes. Do not read every
+/// audio blob merely to refresh the settings summary after a lyric pass.
+pub async fn storage_usage(audio_bytes: u64) -> Result<u64, String> {
     let db = open_db().await?;
-    let mut total = 0u64;
-    for store in [STORE_AUDIO, STORE_LYRICS, STORE_COVERS, STORE_IMAGES] {
+    let mut total = audio_bytes;
+    for store in [STORE_LYRICS, STORE_COVERS, STORE_IMAGES] {
         total += store_bytes(&db, store).await?;
     }
     Ok(total)

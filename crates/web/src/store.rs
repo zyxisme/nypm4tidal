@@ -249,6 +249,8 @@ pub struct AppCtx {
     pub reload_bump: RwSignal<u32>,
     /// The explore page's categories, fixed ones plus TIDAL's editorial pages.
     pub explore_categories: RwSignal<Vec<PlaylistCategory>>,
+    /// Completed and total songs for the tab-wide lyric backfill.
+    pub lyric_backfill: RwSignal<Option<(usize, usize)>>,
     /// Songs currently being downloaded (progress for the settings manager).
     pub download_tasks: RwSignal<Vec<crate::downloads::DownloadTask>>,
     pub download_queue: RwSignal<std::collections::VecDeque<crate::downloads::QueuedDownload>>,
@@ -282,6 +284,7 @@ impl AppCtx {
             show_lyrics: RwSignal::new(false),
             reload_bump: RwSignal::new(0),
             explore_categories: RwSignal::new(static_categories()),
+            lyric_backfill: RwSignal::new(None),
             download_tasks: RwSignal::new(Vec::new()),
             download_queue: RwSignal::new(Default::default()),
             downloaded_ids: RwSignal::new(Vec::new()),

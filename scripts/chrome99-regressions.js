@@ -198,7 +198,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     return;
   }
 
-  await checkParallelDownloads({ evaluate, goto, wait, expect, sleep });
+  await checkParallelDownloads({ send, evaluate, goto, wait, expect, sleep });
   await checkArtwork({ send, evaluate, goto, expect, wait });
   await checkSearch({ send, evaluate, goto, wait, sleep, expect });
 
@@ -409,17 +409,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   // Let a lyric request stay pending even after its signal fires. The audio
   // must still reach IndexedDB, where this first transaction will be aborted.
   await evaluate('window.holdDownloadLyrics = true');
-  await evaluate(`(() => {
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function(...args) {
-      const request = put.apply(this, args);
-      if (this.name === 'audio') {
-        IDBObjectStore.prototype.put = put;
-        request.addEventListener('success', () => { this.transaction.abort(); window.didAbort = true; });
-      }
-      return request;
-    };
-  })()`);
+  await evaluate('(' + abortNextPut.toString() + ")('audio')");
   await evaluate(rows + "[0].dispatchEvent(new MouseEvent('contextmenu', {bubbles:true}))");
   await wait('!!' + action('下载'), 'download action available after cancel');
   await evaluate(action('下载') + '.click()');
@@ -481,6 +471,9 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate("document.querySelector('.player [title=下一首]').click()");
   await evaluate("document.querySelector('.player .lyrics-button').click()");
   await wait("savedPlayer.current?.id === 7 && document.querySelector('#lyric-line-0')?.textContent.includes('时钟')", 'saved downloads retain extra lyrics after going offline');
+  await source('tidal');
+  await wait(first + "?.textContent === 'Original only' && !lyricRequests",
+    'manual offline selection uses the other version saved before timeout');
 };
 
 async function checkQueueEnd({ evaluate, wait, expect }) {
@@ -609,7 +602,7 @@ async function checkSearch({ send, evaluate, goto, wait, sleep, expect }) {
     'a late search response leaves the new page undisturbed');
 }
 
-async function checkParallelDownloads({ evaluate, goto, wait, expect, sleep }) {
+async function checkParallelDownloads({ send, evaluate, goto, wait, expect, sleep }) {
   const stores = '(' + downloadState.toString() + ')()';
   const gates = 'window.audioGates';
   const live = gates + '.filter(g => !g.finished && !g.signal.aborted)';
@@ -661,13 +654,95 @@ async function checkParallelDownloads({ evaluate, goto, wait, expect, sleep }) {
   await wait("!document.querySelector('.download-task') && " + stores +
     ".then(s => { const [audio, meta, , tasks] = s.split(',').map(Number); return audio === 6 && meta === 6 && !tasks; })",
     'remaining songs and the retry commit exactly once');
+  await checkLyricBackfill({ send, evaluate, wait, expect });
   await clear();
+  await wait('window.backfillSignal.aborted', 'clear aborts the active backfill');
 
   await start(true);
   await clear();
   await sleep(200);
   expect(await evaluate(gates + '.length === 3 && ' + gates + '.every(g => g.signal.aborted)'),
     'clearing downloads aborts active transfers without starting queued songs');
+}
+
+function abortNextPut(storeName) {
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function(...args) {
+    const request = put.apply(this, args);
+    if (this.name === storeName) {
+      IDBObjectStore.prototype.put = put;
+      request.addEventListener('success', () => { this.transaction.abort(); window.didAbort = true; });
+    }
+    return request;
+  };
+}
+
+async function checkLyricBackfill({ send, evaluate, wait, expect }) {
+  const button = "document.querySelector('.lyric-backfill button')";
+  const ready = button + '?.disabled === false';
+  await wait(ready, 'lyric backfill is available for local downloads');
+  expect(await evaluate("document.querySelector('.settings-page .lyric-source').value === 'tidal'"),
+    'downloading every source leaves the manual playback preference intact');
+  await viewport(send, 360);
+  await wait("(() => { const b = " + button + "; b.scrollIntoView({block:'center'});" +
+    " const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)); })()",
+    'backfill button is reachable on narrow screens');
+  await viewport(send, 1200);
+  await evaluate("window.completedSongs = audioGates.filter(g => g.succeeded).length");
+  const complete = "['lrclib','netease','qq','tidal']";
+  expect(await evaluate(complete + '.every(s => lyricSources.filter(t => t === s).length === completedSongs) && ' +
+    'lyricSources.length === completedSongs * 4'), 'new downloads query every provider once, not auto');
+  expect(await evaluate('(' + prepareLyricBackfill.toString() + ')()'),
+    'all four versions survived the download transaction');
+  await evaluate("window.previousPlays = playbackRequests; window.lyricSources = []; window.delayProvider = true; window.missingProvider = 'lrclib'");
+  await evaluate(button + '.click()');
+  await wait('!!window.finishProvider && ' + button + '.disabled', 'in-flight lyric pass prevents duplicate starts');
+  await evaluate("window.delayProvider = false; finishProvider()");
+  await wait(ready, 'backfill finishes despite one missing provider');
+  expect(await evaluate("lyricSources.length === 7 && lyricSources.filter(s => s === 'tidal').length === 1"),
+    'backfill skips complete songs and preserves legacy lyrics without a source');
+  await evaluate("window.lyricSources = []; window.missingProvider = null");
+  await evaluate('(' + abortNextPut.toString() + ")('lyrics')");
+  await evaluate(button + '.click()');
+  await wait(ready + " && window.didAbort && lyricSources.join() === 'lrclib,lrclib'",
+    'retry only fetches missing versions and continues after a storage abort');
+  await evaluate("window.lyricSources = []; " + button + ".click()");
+  await wait(ready + " && lyricSources.join() === 'lrclib'", 'only the rolled-back version needs another request');
+  expect(await evaluate("previousPlays === playbackRequests && (" + prepareLyricBackfill.toString() + ")(true)"),
+    'backfill merges results without replacing existing lyrics or requesting audio');
+  await evaluate('(' + prepareLyricBackfill.toString() + ')()');
+  await evaluate("window.finishProvider = null; window.delayProvider = true; " + button + ".click()");
+  await wait("!!window.finishProvider", 'another pass is in-flight before clearing the downloads');
+}
+
+async function prepareLyricBackfill(verify = false) {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open('nypm4tidal');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const tx = db.transaction('lyrics', 'readwrite');
+  const store = tx.objectStore('lyrics');
+  const keys = store.getAllKeys();
+  const values = store.getAll();
+  let valid = false;
+  values.onsuccess = () => {
+    valid = values.result.length === completedSongs && values.result.every((json, index) => {
+      const { alternatives = [], ...best } = JSON.parse(json);
+      const versions = [best, ...alternatives];
+      return versions.map(v => v.source || 'tidal').sort().join() === 'lrclib,netease,qq,tidal' &&
+        (!verify || index !== 0 || versions.some(v => v.lrc.lyric === 'legacy'));
+    });
+    if (!verify) {
+      store.put(JSON.stringify({ lrc: { lyric: 'legacy' } }), keys.result[0]);
+      store.delete(keys.result[1]);
+    }
+  };
+  db.close();
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve(valid);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 async function downloadState() {
@@ -939,6 +1014,7 @@ function installFixtures() {
   const native = window.fetch.bind(window);
   window.savedPlayer = {};
   window.lyricRequests = 0;
+  window.lyricSources = [];
   window.settingsWrites = 0;
   const result = (data, status = 200) => new Response(JSON.stringify(data), { status });
   const user = { id: 8, nickname: 'Test' };
@@ -958,7 +1034,7 @@ function installFixtures() {
     if (test === 'parallel' && url.protocol === 'blob:') {
       const signal = options?.signal || input.signal;
       const ok = await new Promise(resolve => {
-        const gate = { signal, finish(value) { gate.finished = true; resolve(value); } };
+        const gate = { signal, finish(value) { gate.finished = true; gate.succeeded = value; resolve(value); } };
         window.audioGates.push(gate);
         signal.addEventListener('abort', () => resolve(false), { once: true });
       });
@@ -987,7 +1063,7 @@ function installFixtures() {
           if (params.has('player')) window.savedPlayer = JSON.parse(params.get('player'));
           return result({ saved: true });
         }
-        const settings = test === 'stream-first' ? { cacheEnabled: false, lyricsBackground: 'dynamic' } : {};
+        const settings = test === 'stream-first' ? { cacheEnabled: false, lyricsBackground: 'dynamic' } : test === 'parallel' ? { lyricSource: 'tidal' } : {};
         return result({ initialized: true, settings, player: {} });
       }
       case '/api/account':
@@ -1089,17 +1165,27 @@ function installFixtures() {
         return pending;
       case '/api/lyric':
         window.lyricRequests++;
+        const provider = url.searchParams.get('source');
+        if (test === 'parallel') {
+          window.lyricSources.push(provider);
+          if (provider === 'qq' && window.delayProvider) {
+            window.backfillSignal = options?.signal || input.signal;
+            await new Promise(resolve => { window.finishProvider = resolve; });
+          }
+          if (provider === window.missingProvider) return result({});
+          return result({ source: provider, lrc: { lyric: provider } });
+        }
         if (window.holdDownloadLyrics) {
           window.downloadLyricSignal = options?.signal || input.signal;
           await new Promise(resolve => { window.releaseDownloadLyrics = resolve; });
         }
         if (test === 'offline') return result({}, 503);
-        if (url.searchParams.get('source') === 'qq') {
+        if (provider === 'qq') {
           await new Promise(resolve => { window.releaseLyrics = resolve; });
           return result({ source:'qq', lrc:{ lyric:'Late response' } });
         }
-        if (url.searchParams.get('source') === 'tidal') return result({ source: 'tidal', lrc: { lyric: 'Original only' } });
-        if (url.searchParams.get('source') === 'lrclib' && !window.lyricMatchAvailable) return result({});
+        if (provider === 'tidal') return result({ source: 'tidal', lrc: { lyric: 'Original only' } });
+        if (provider === 'lrclib' && !window.lyricMatchAvailable) return result({});
         return result({
           source: 'netease',
           lrc: { lyric: '[00:00.00]時計です\n[00:08.50]机です' },

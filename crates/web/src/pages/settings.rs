@@ -17,7 +17,7 @@ const QUALITIES: [(&str, &str, &str); 4] = [
 /// and a link to the full download manager page.
 #[component]
 fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
-    let downloads = RwSignal::new(Vec::<crate::cache::SongMeta>::new());
+    let downloads = RwSignal::new(Vec::<i64>::new());
     let total_bytes = RwSignal::new(0u64);
 
     // Reload whenever the download index changes (initial load + after each
@@ -29,15 +29,12 @@ fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
             spawn_local(async move {
                 match crate::cache::list_downloads().await {
                     Ok(list) => {
-                        // Audio + lyrics + covers + artist avatars, as
-                        // actually held in IndexedDB.
-                        let usage = crate::cache::storage_usage().await.unwrap_or(0);
-                        total_bytes.set(if usage > 0 {
-                            usage
-                        } else {
-                            list.iter().map(|m| m.size).sum()
-                        });
-                        downloads.set(list);
+                        let audio_bytes = list.iter().map(|m| m.size).sum();
+                        downloads.try_set(list.into_iter().map(|m| m.id).collect());
+                        let usage = crate::cache::storage_usage(audio_bytes)
+                            .await
+                            .unwrap_or(audio_bytes);
+                        total_bytes.try_set(usage);
                     }
                     Err(e) => ctx.toast(format!("读取下载列表失败：{e}")),
                 }
@@ -61,14 +58,31 @@ fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
     };
 
     view! {
+        <div class="item lyric-backfill">
+            <div class="left">
+                <div class="title">"已下载歌曲的歌词"</div>
+                <div class="description">"下载和补下都会查询全部歌词源，向第三方发送歌名和歌手名。补下只查缺失的来源，不重新下载音频。"</div>
+            </div>
+            <div class="right">
+                <button
+                    disabled=move || downloads.with(Vec::is_empty) || ctx.lyric_backfill.get().is_some()
+                    on:click=move |_| crate::downloads::backfill_lyrics(ctx, downloads.get_untracked())
+                >
+                    {move || match ctx.lyric_backfill.get() {
+                        Some((done, total)) => format!("补下中 {done}/{total}"),
+                        None => "一键补下歌词".to_string(),
+                    }}
+                </button>
+            </div>
+        </div>
         <div class="downloads-panel">
             <div class="downloads-summary">
                 <span>
-                    {move || format!("已下载 {} 首 · {}", downloads.get().len(), crate::cache::human_bytes(total_bytes.get()))}
+                    {move || format!("已下载 {} 首 · {}", downloads.with(Vec::len), crate::cache::human_bytes(total_bytes.get()))}
                     {move || crate::downloads::queue_label(&ctx)}
                 </span>
                 <span class="buttons">
-                    <Show when=move || !downloads.get().is_empty()>
+                    <Show when=move || !downloads.with(Vec::is_empty)>
                         <A href="/downloads">"管理"</A>
                     </Show>
                     <Show when=move || !downloads.with(Vec::is_empty) || !ctx.download_tasks.with(Vec::is_empty) || ctx.download_queue.with(|q| !q.is_empty())>
@@ -360,7 +374,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <div class="item">
                     <div class="left">
                         <div class="title">"歌词源"</div>
-                        <div class="description">"自动模式会向第三方查询歌名和歌手，优先选择含翻译和注音的版本。"</div>
+                        <div class="description">"仅用于播放。自动模式会向第三方查询歌名和歌手，优先选择含翻译和注音的版本。"</div>
                     </div>
                     <div class="right"><crate::lyrics::LyricSourceSelect /></div>
                 </div>

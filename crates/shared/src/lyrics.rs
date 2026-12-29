@@ -145,6 +145,22 @@ fn align(lines: &mut [Line], extra: &Option<LyricText>, set: fn(&mut Line, Strin
 }
 
 impl LyricPayload {
+    /// Shared by automatic online selection and the offline cache. Only count
+    /// auxiliary lines that actually align with the original.
+    pub fn rank(&self) -> (bool, u8, bool, u8) {
+        let lines = self.lines();
+        let synced = lines.first().is_some_and(|l| l.time_ms.is_some());
+        let extras = u8::from(lines.iter().any(|l| l.translation.is_some()))
+            + u8::from(lines.iter().any(|l| l.romaji.is_some()));
+        let priority = match self.source {
+            Some(LyricSource::Tidal) => 3,
+            Some(LyricSource::Netease) => 2,
+            Some(LyricSource::Qq) => 1,
+            _ => 0,
+        };
+        (!lines.is_empty(), extras, synced, priority)
+    }
+
     pub fn lines(&self) -> Vec<Line> {
         let Some(original) = &self.lrc else {
             return Vec::new();
