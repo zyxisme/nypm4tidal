@@ -38,13 +38,22 @@ pub fn main() {
     });
 }
 
-fn app(state: Result<shared::preferences::ClientState, String>) -> impl IntoView {
-    let offline = state.is_err();
-    let ctx = AppCtx::new(state.unwrap_or_default());
+fn app(state: Option<shared::preferences::ClientState>) -> impl IntoView {
+    let offline = state.is_none();
+    let cached = offline.then(preferences::cached_settings).flatten();
+    let has_cache = cached.is_some();
+    let ctx = AppCtx::new(state.unwrap_or_else(|| shared::preferences::ClientState {
+        settings: cached.unwrap_or_default(),
+        ..Default::default()
+    }));
     if offline {
-        ctx.toast("无法读取服务端设置，暂时使用默认设置");
+        ctx.toast(if has_cache {
+            "暂时无法读取服务端设置，已使用本机缓存"
+        } else {
+            "暂时无法读取服务端设置，已使用默认设置"
+        });
     }
-    preferences::watch(ctx);
+    preferences::watch(ctx, offline);
     provide_context(ctx.clone());
     player::init_audio(&ctx);
     player::spawn_ticker(ctx.clone());

@@ -32,6 +32,10 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     const initial = await evaluate(read);
     if (initial.initialized !== false) throw new Error('settings test needs an empty test instance');
     expect(await evaluate('settingsWrites === 0'), 'opening the app does not write defaults');
+    const cacheKey = 'nypm4tidal.settings.cache.v1';
+    const cached = `JSON.parse(localStorage.getItem('${cacheKey}'))`;
+    await wait(`${cached}?.appearance === 'auto' && !('player' in ${cached})`, 'server preferences cached without player data');
+    await evaluate(`localStorage.setItem('${cacheKey}', JSON.stringify({appearance:'dark', volume:2}))`);
     await evaluate(`localStorage.setItem('nypm4tidal.settings', JSON.stringify({
       themeColor:'ocean', lang:'tr', lyricsBackground:'blur', musicQuality:'hires', volume:1,
       downloadQuality:'obsolete', retiredOption:true, showLyricsTranslation:false
@@ -43,6 +47,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     localStorage.setItem('other.app','untouched')`);
     await goto('/settings?case=unavailable', 700);
     await wait("!!document.querySelector('.settings-page') && settingsWrites === 0 && !!localStorage.getItem('nypm4tidal.player')", 'failed settings read preserves legacy data without saving defaults');
+    expect(await evaluate("document.querySelector('.settings-page option[value=auto]').selected"), 'invalid cached preferences fall back to defaults');
     await goto('/settings?case=preferences', 700);
     const clean = "!localStorage.getItem('nypm4tidal.settings') && !localStorage.getItem('nypm4tidal.player')";
     await wait(clean + " && localStorage.getItem('other.app') === 'untouched'", 'one-time migration removes only legacy keys');
@@ -150,7 +155,43 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     await wait("!!document.querySelector('.settings-page')", 'can leave text mode through the account menu');
     await select('dark', 'light');
     await wait("!!document.querySelector('nav img.avatar[src]') && !!document.querySelector('.player .play svg') && !!document.querySelector('.nyancat') && !!document.querySelector('.dynamic-background')", 'switching back restores images, icons and graphics preferences');
-    expect(await evaluate(clean), 'no settings or player writes to browser storage');
+    expect(await evaluate(clean), 'legacy storage keys stay removed');
+    await wait(read + ".then(s => s.settings.appearance === 'light')", 'last online edit saved');
+
+    // A settings patch must refresh unrelated fields changed by another client.
+    const preferred = await evaluate(read + '.then(s => s.settings.cacheEnabled)');
+    await evaluate(`fetch('/api/settings', {
+      method: 'POST', headers: {'x-nypm4tidal': '1'},
+      body: new URLSearchParams({settings: JSON.stringify({cacheEnabled: ${!preferred}})})
+    }).then(r => r.json())`);
+    await select('light', 'dark');
+    await wait(`${cached}?.appearance === 'dark' && ${cached}.cacheEnabled === ${!preferred}`,
+      'save response refreshes merged server preferences');
+
+    // Losing contact with just the server need not fire a browser offline event.
+    await evaluate('window.disconnectNextSave = true');
+    await select('dark', 'light');
+    await wait(`${cached}?.appearance === 'light' && !window.disconnectNextSave`, 'disconnected edits cached locally');
+    await wait(`document.body.dataset.theme === 'dark' && ${cached}?.appearance === 'dark'`,
+      'transport failure recovers with server preferences instead of replaying local edits');
+
+    await wait('!!navigator.serviceWorker.controller', 'settings page controlled before going offline');
+    await send('Network.enable');
+    const network = offline => send('Network.emulateNetworkConditions', {
+      offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+    });
+    await network(true);
+    await goto('/settings?case=preferences', 850);
+    const theme = value => `document.querySelector('.settings-page option[value="${value}"]')?.selected &&
+      document.body.dataset.theme === '${value}' && ${cached}?.appearance === '${value}'`;
+    await wait(theme('dark'), 'offline startup restores the cached theme');
+    await select('dark', 'light');
+    await wait(theme('light') + ' && settingsWrites === 0', 'offline change updates only local preferences');
+    await goto('/settings?case=preferences', 850);
+    await wait(theme('light'), 'offline edits survive a reload');
+    await network(false);
+    await wait(theme('dark') + ' && settingsWrites === 0', 'reconnect replaces local edits without a write');
+    expect(await evaluate(read + ".then(s => s.settings.appearance === 'dark')"), 'server preferences remain authoritative');
     return;
   }
 
@@ -777,6 +818,10 @@ function installFixtures() {
         const write = input.method === 'POST';
         if (write) window.settingsWrites++;
         if (test === 'unavailable') return result({ message: 'unavailable' }, 503);
+        if (write && window.disconnectNextSave) {
+          window.disconnectNextSave = false;
+          throw new TypeError('offline');
+        }
         if (write && window.failNextSave) {
           window.failNextSave = false;
           return result({ message: 'write failed' }, 503);

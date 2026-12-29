@@ -217,8 +217,13 @@ pub async fn save_settings(
         return fail(err);
     }
     let initialize = flag(&params, "initialize");
+    let update_settings = params.contains_key("settings");
     match state.settings.access(Some((params, initialize))).await {
         Ok(snapshot) if initialize => ok(&snapshot),
+        // Include the merged preferences, not the potentially large playback queue.
+        Ok(snapshot) if update_settings => {
+            ok(&json!({"saved": true, "settings": snapshot.settings}))
+        }
         Ok(_) => ok(&json!({"saved": true})),
         Err(err) => fail(err),
     }

@@ -158,13 +158,16 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
     }
     assert_eq!(request(&second, &[], S::OK).await, state);
     for appearance in ["text-light", "text-dark"] {
-        request(
+        let reply = request(
             &second,
             &[("settings", json!({"appearance":appearance}))],
             S::OK,
         )
         .await;
         let saved = request(&app(&dir), &[], S::OK).await;
+        assert_eq!(reply["saved"], true);
+        assert_eq!(reply["settings"], saved["settings"]);
+        assert!(reply.get("player").is_none());
         assert_eq!(saved["settings"]["appearance"], appearance);
         assert_eq!(saved["settings"]["lyricsBackground"], "dynamic");
     }

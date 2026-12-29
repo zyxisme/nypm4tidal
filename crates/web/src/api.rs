@@ -109,27 +109,31 @@ fn post_options(body: &str) -> Result<RequestInit, String> {
 }
 
 pub async fn api_post(path: &str, params: &[(&str, String)]) -> Result<Value, String> {
-    request(path, post_options(&build_query(params))?).await
+    read_response(send_request(path, post_options(&build_query(params))?).await?).await
 }
 
-async fn request(path: &str, opts: RequestInit) -> Result<Value, String> {
+async fn send_request(path: &str, opts: RequestInit) -> Result<JsValue, String> {
     let window = web_sys::window().ok_or_else(|| "无窗口对象".to_string())?;
     let request = Request::new_with_str_and_init(&format!("/api{path}"), &opts)
         .map_err(|e| format!("{e:?}"))?;
     let promise = window.fetch_with_request(&request);
-    let value = JsFuture::from(promise)
+    JsFuture::from(promise)
         .await
-        .map_err(|_| "无法连接到 nypm4tidal 服务".to_string())?;
-    read_response(value).await
+        .map_err(|_| "无法连接到 nypm4tidal 服务".to_string())
+}
+
+pub enum SettingsError {
+    Unreachable,
+    Rejected,
 }
 
 /// A stalled settings request must not block access to offline downloads.
-pub async fn settings(params: &[(&str, String)]) -> Result<Value, String> {
+pub async fn settings(params: &[(&str, String)]) -> Result<Value, SettingsError> {
     let opts = if params.is_empty() {
         RequestInit::new()
     } else {
         let body = build_query(params);
-        let opts = post_options(&body)?;
+        let opts = post_options(&body).map_err(|_| SettingsError::Rejected)?;
         // Keep small edits alive through navigation. Large queues can exceed
         // the browser's 64 KiB keepalive budget.
         if body.len() < 60_000 {
@@ -137,10 +141,15 @@ pub async fn settings(params: &[(&str, String)]) -> Result<Value, String> {
         }
         opts
     };
-    let controller = web_sys::AbortController::new().map_err(|e| format!("{e:?}"))?;
+    let controller = web_sys::AbortController::new().map_err(|_| SettingsError::Unreachable)?;
     opts.set_signal(Some(&controller.signal()));
     let _timeout = gloo_timers::callback::Timeout::new(4000, move || controller.abort());
-    request("/settings", opts).await
+    let response = send_request("/settings", opts)
+        .await
+        .map_err(|_| SettingsError::Unreachable)?;
+    read_response(response)
+        .await
+        .map_err(|_| SettingsError::Rejected)
 }
 
 pub fn parse<T: DeserializeOwned>(value: Value) -> Result<T, String> {

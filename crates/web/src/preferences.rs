@@ -1,7 +1,7 @@
-//! Load the instance's preferences before mounting and only send edits.
-//! No browser storage is needed after the one-time import.
+//! Server-owned preferences with a local, offline-only fallback.
+//! The fallback is never a migration source or a pending server patch.
 use crate::{api, store::AppCtx};
-use gloo_timers::future::TimeoutFuture;
+use gloo_timers::callback::Timeout;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
@@ -12,6 +12,27 @@ use wasm_bindgen::{JsCast, closure::Closure};
 
 const OLD_SETTINGS: &str = "nypm4tidal.settings";
 const OLD_PLAYER: &str = "nypm4tidal.player";
+const SETTINGS_CACHE: &str = "nypm4tidal.settings.cache.v1";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+pub fn cached_settings() -> Option<Settings> {
+    let raw = storage()?.get_item(SETTINGS_CACHE).ok()??;
+    serde_json::from_str::<Settings>(&raw)
+        .ok()
+        .filter(Settings::is_valid)
+}
+
+fn cache_settings(settings: &Settings) {
+    if settings.is_valid()
+        && let Some(storage) = storage()
+        && let Ok(raw) = serde_json::to_string(settings)
+    {
+        let _ = storage.set_item(SETTINGS_CACHE, &raw);
+    }
+}
 
 /// A retired option or one malformed value must not discard the rest of a
 /// legacy record. Validate each known field against the shared defaults.
@@ -27,10 +48,15 @@ fn import_settings(mut raw: Value) -> Option<Settings> {
     serde_json::from_value(raw).ok()
 }
 
-pub async fn load() -> Result<ClientState, String> {
-    let mut state: ClientState = api::parse(api::settings(&[]).await?)?;
-    let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
-        return Ok(state);
+async fn fetch_state(params: &[(&str, String)]) -> Option<ClientState> {
+    let state: ClientState = api::parse(api::settings(params).await.ok()?).ok()?;
+    state.settings.is_valid().then_some(state)
+}
+
+pub async fn load() -> Option<ClientState> {
+    let mut state = fetch_state(&[]).await?;
+    let Some(storage) = storage() else {
+        return Some(state);
     };
     if !state.initialized {
         let read = |key| {
@@ -66,13 +92,13 @@ pub async fn load() -> Result<ClientState, String> {
         if !params.is_empty() {
             // The server checks this again under its write lock.
             params.push(("initialize", "true".into()));
-            state = api::parse(api::settings(&params).await?)?;
+            state = fetch_state(&params).await?;
         }
     }
     // A failed read/import returns above, leaving the old data for another try.
     let _ = storage.remove_item(OLD_SETTINGS);
     let _ = storage.remove_item(OLD_PLAYER);
-    Ok(state)
+    Some(state)
 }
 
 /// A timeupdate or loading indicator should never cause a queue upload.
@@ -109,18 +135,58 @@ struct Writer {
     busy: Cell<bool>,
     flush: Cell<bool>,
     failed: Cell<bool>,
+    needs_refresh: Cell<bool>,
+    retry: RefCell<Option<Timeout>>,
 }
 
 impl Writer {
+    fn retry_later(self: &Rc<Self>) {
+        let writer = self.clone();
+        self.retry.replace(Some(Timeout::new(5000, move || {
+            writer.retry.take();
+            writer.save();
+        })));
+    }
+
+    fn apply_settings(&self, settings: Settings) {
+        // Update the diff baseline first so server changes never generate a POST.
+        self.settings.replace(settings.clone());
+        if let Some(audio) = crate::player::audio() {
+            audio.set_volume(settings.volume);
+        }
+        self.ctx.settings.set(settings);
+    }
+
+    fn refresh(self: &Rc<Self>) {
+        self.busy.set(true);
+        let writer = self.clone();
+        spawn_local(async move {
+            if let Some(state) = load().await {
+                writer.needs_refresh.set(false);
+                writer.apply_settings(state.settings);
+                writer.failed.set(false);
+            } else {
+                writer.retry_later();
+            }
+            writer.busy.set(false);
+            writer.save();
+        });
+    }
+
     fn save(self: &Rc<Self>) {
-        if self.busy.get() {
+        if self.busy.get() || self.retry.borrow().is_some() {
+            return;
+        }
+        if !window().navigator().on_line() {
+            self.needs_refresh.set(true);
+        } else if self.needs_refresh.get() {
+            self.refresh();
             return;
         }
         let force = self.flush.take();
-        let settings = self
-            .ctx
-            .settings
-            .with_untracked(|s| (*self.settings.borrow() != *s).then(|| s.clone()));
+        let settings = self.ctx.settings.with_untracked(|s| {
+            (!self.needs_refresh.get() && *self.settings.borrow() != *s).then(|| s.clone())
+        });
         let (queue, progress) = self.ctx.player.with_untracked(|p| {
             let old = self.player.borrow();
             if !same_queue(&old, p) {
@@ -155,9 +221,21 @@ impl Writer {
         let writer = self.clone();
         spawn_local(async move {
             match api::settings(&params).await {
-                Ok(_) => {
-                    if let Some(settings) = settings {
-                        writer.settings.replace(settings);
+                Ok(mut reply) => {
+                    if let Some(sent) = settings {
+                        // Another device may have changed unrelated fields. If there
+                        // are newer edits, let the next patch retrieve the merged state.
+                        if !writer.needs_refresh.get()
+                            && writer.ctx.settings.with_untracked(|s| *s == sent)
+                            && let Some(raw) = reply.get_mut("settings")
+                            && let Ok(merged) = api::parse::<Settings>(raw.take())
+                            && merged.is_valid()
+                            && merged != sent
+                        {
+                            writer.apply_settings(merged);
+                        } else {
+                            writer.settings.replace(sent);
+                        }
                     }
                     if let Some(queue) = queue {
                         writer.player.replace(queue);
@@ -169,11 +247,18 @@ impl Writer {
                     }
                     writer.failed.set(false);
                 }
-                Err(_) => {
-                    if !writer.failed.replace(true) {
-                        writer.ctx.toast("设置或播放状态未保存，将在本页重试");
+                Err(error) => {
+                    if matches!(error, api::SettingsError::Unreachable) {
+                        writer.needs_refresh.set(true);
                     }
-                    TimeoutFuture::new(5000).await;
+                    if !writer.failed.replace(true) {
+                        if writer.needs_refresh.get() {
+                            writer.ctx.toast("连接中断，恢复后将使用服务端设置");
+                        } else {
+                            writer.ctx.toast("设置或播放状态未保存，将在本页重试");
+                        }
+                    }
+                    writer.retry_later();
                 }
             }
             writer.busy.set(false);
@@ -182,7 +267,13 @@ impl Writer {
     }
 }
 
-pub fn watch(ctx: AppCtx) {
+pub fn watch(ctx: AppCtx, offline: bool) {
+    // Never serialize the queue, or touch storage on playback ticks.
+    Effect::watch(
+        move || ctx.settings.get(),
+        |s, _, _| cache_settings(s),
+        !offline,
+    );
     let writer = Rc::new(Writer {
         ctx,
         settings: RefCell::new(ctx.settings.get_untracked()),
@@ -190,8 +281,22 @@ pub fn watch(ctx: AppCtx) {
         busy: Cell::new(false),
         flush: Cell::new(false),
         failed: Cell::new(false),
+        needs_refresh: Cell::new(offline),
+        retry: RefCell::new(None),
     });
     if let Some(window) = web_sys::window() {
+        if offline && window.navigator().on_line() {
+            writer.retry_later();
+        }
+        let sync = writer.clone();
+        let online = Closure::<dyn FnMut()>::new(move || {
+            sync.needs_refresh.set(true);
+            sync.retry.take();
+            sync.save();
+        });
+        let _ = window.add_event_listener_with_callback("online", online.as_ref().unchecked_ref());
+        online.forget();
+
         let save = writer.clone();
         let flush = Closure::<dyn FnMut()>::new(move || {
             save.flush.set(true);
