@@ -35,7 +35,7 @@ fn TaskRow(ctx: AppCtx, task: downloads::DownloadTask) -> impl IntoView {
     let failed = task.error.is_some();
     let progress = task.progress as f64;
     let name = task.name.clone();
-    let artists = task.artists.clone();
+    let progress_text = task.progress_text();
     let error = task.error.clone().unwrap_or_default();
     let running = !failed;
     view! {
@@ -48,7 +48,7 @@ fn TaskRow(ctx: AppCtx, task: downloads::DownloadTask) -> impl IntoView {
             <div class="info">
                 <div class="name">{name}</div>
                 <div class="artist">
-                    <Show when=move || failed fallback=move || view! { {artists.clone()} }>
+                    <Show when=move || failed fallback=move || view! { {progress_text.clone()} }>
                         <span class="error-text">{error.clone()}</span>
                     </Show>
                 </div>

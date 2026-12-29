@@ -33,6 +33,7 @@
 - 客户端偏好与播放状态通过 `/api/settings` 保存到服务端数据目录的 `settings.json`。在线启动和重连以服务端为准，设置保存成功时采用服务端合并结果。前端只把校验通过的 `Settings` 缓存到 localStorage 的 `nypm4tidal.settings.cache.v1`，供离线读取和修改，不缓存播放队列、进度或完整响应。离线偏好不回写、不参与初始化；`nypm4tidal.settings` 和 `nypm4tidal.player` 仍仅用于旧版迁移及清理。`/api` 响应不得由 Service Worker 缓存。写请求使用表单和 `x-nypm4tidal: 1`。
 - `cache.rs` 管理 IndexedDB `nypm4tidal` 的 `audio`、`meta`、`lyrics`、`covers`、`tasks`、`images`。下载是用户数据，不设 TTL，不自动淘汰，不随版本更名。`downloads.rs` 管理任务和中断恢复；`/downloads` 应能在离线时读取本地数据。
 - schema 升级仅补建缺失的 store，不改写已有下载。新增字段使用 `#[serde(default)]`，在内存中补齐旧记录。保留并发打开合并逻辑和 `versionchange` 关闭行为。音频、元数据和已获取的歌词同事务提交，等待事务完成再提示成功；刷新列表联查音频键，不加载整库音频。
+- 下载进度以音频流实际结束为准，80% 表示等待可选资料，95% 表示本机保存。歌词、专辑资料、封面和歌手图片并行处理，共用 10 秒上限；保留已返回的结果。音频请求按连续 60 秒无活动超时，不限制总时长；主事务等待 30 秒，不能用单次写请求成功代替事务提交。`fixtures` 覆盖可选请求挂起、取消、回滚与重试。
 - Service Worker 只清理 `nypm4tidal-shell-*` 缓存。未版本化的 JS/WASM 不能设为 immutable。构建时对 HTML、Service Worker、CSS、JS 及 JS 引用的 WASM 使用一致的资源版本，版本计算包含未注入版本的 HTML、CSS 和 Service Worker。安装时核对核心 MIME、HTML/JS 的版本引用和 CSS/WASM 的 SHA-256 完整性；仅当前版本的 WASM 可标记 immutable。核心外壳安装失败不得激活并删除旧版，图标和字体缺失不能阻止核心安装。断网重开需 HTTPS 或本机可信来源，显式从「已下载」播放不受在线优先级开关影响。
 
 ## 构建与校验
@@ -100,4 +101,4 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ### 最近一次工作
 
-2026-12-29：v0.2.11 已正式发布。客户端离线时可读取和修改本机缓存的偏好，重连后以服务端设置覆盖本机缓存。四个平台的版本与 HTTP 冒烟检查、两项 Linux 构建的静态链接与 TLS 检查均通过，五份发布附件已核验。
+2026-12-29：修复音频收完后被可选资料请求阻塞的问题，补充音频停滞与本机保存超时处理和分阶段提示。项目检查、前端构建、HTTP 冒烟及 Chromium 99 两种隔离回归通过。未用真实账号或指定曲目验证，未发布。

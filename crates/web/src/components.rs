@@ -1729,6 +1729,8 @@ pub fn DownloadButton(ctx: AppCtx, song_id: i64) -> impl IntoView {
             if crate::downloads::confirm_remove_download("") {
                 crate::downloads::remove_download(&ctx, song_id);
             }
+        } else if task.with(|t| t.as_ref().is_some_and(|t| t.error.is_some())) {
+            crate::downloads::retry_download(&ctx, song_id);
         } else if task.with(|t| t.is_none()) {
             crate::downloads::start_download(&ctx, song_id);
         }
@@ -1740,7 +1742,10 @@ pub fn DownloadButton(ctx: AppCtx, song_id: i64) -> impl IntoView {
                 class:active=move || downloaded.get()
                 title=move || match (downloaded.get(), task.get()) {
                     (true, _) => "已下载（点击删除）".to_string(),
-                    (false, Some(t)) => t.error.unwrap_or_else(|| "正在下载…".to_string()),
+                    (false, Some(t)) => match &t.error {
+                        Some(error) => format!("{error}，点击重试"),
+                        None => t.progress_text(),
+                    },
                     (false, None) => "下载".to_string(),
                 }
                 on:click=click
@@ -1750,7 +1755,7 @@ pub fn DownloadButton(ctx: AppCtx, song_id: i64) -> impl IntoView {
                     fallback=move || {
                         view! {
                             <Show
-                                when=move || task.with(|t| t.is_some())
+                                when=move || task.with(|t| t.as_ref().is_some_and(|t| t.error.is_none()))
                                 fallback=|| view! { <Icon name="download" /> }
                             >
                                 <span class="dl-ring"></span>

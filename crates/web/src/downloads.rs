@@ -3,14 +3,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use futures::future::{Either, select};
+use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Request, Response};
+use web_sys::{AbortSignal, Request, Response};
 
 use crate::api;
 use crate::cache::{self, SongMeta};
@@ -33,6 +36,21 @@ pub struct DownloadTask {
 }
 
 impl DownloadTask {
+    pub fn progress_text(&self) -> String {
+        let stage = match self.progress {
+            0..=9 => "正在准备",
+            10..=79 => "正在下载音频",
+            80..=94 => "正在获取歌词和图片",
+            95..=99 => "正在保存到本机",
+            _ => "已保存",
+        };
+        if self.artists.is_empty() {
+            format!("{stage} · {}%", self.progress)
+        } else {
+            format!("{stage} · {}% · {}", self.progress, self.artists)
+        }
+    }
+
     fn to_persisted(&self, owner: &str) -> cache::PersistedTask {
         cache::PersistedTask {
             song_id: self.song_id,
@@ -84,6 +102,53 @@ impl std::fmt::Display for DownloadError {
         match self {
             Self::Cancelled => write!(f, "已取消"),
             Self::Other(message) => write!(f, "{message}"),
+        }
+    }
+}
+// Allow the server's eight-second lyric lookup to finish, but never wait for
+// each optional provider/image in series. Audio uses an idle, not total, limit.
+const EXTRAS_MS: u32 = 10_000;
+const AUDIO_IDLE_MS: u32 = 60_000;
+
+/// Each sequential network stage owns its own controller. Expiring it must
+/// neither cancel the whole download nor let a late response resume the task.
+async fn network_stage<T>(
+    cancel: &AbortSignal,
+    timeout_ms: u32,
+    work: impl AsyncFnOnce(&AbortSignal, &Cell<u64>) -> T,
+) -> Result<T, DownloadError> {
+    if cancel.aborted() {
+        return Err(DownloadError::Cancelled);
+    }
+    let controller = web_sys::AbortController::new()
+        .map_err(|_| DownloadError::Other("无法创建下载请求".into()))?;
+    let signal = controller.signal();
+    let last_activity = Cell::new(api::now_ms());
+    let idle = async {
+        loop {
+            let elapsed = api::now_ms().saturating_sub(last_activity.get());
+            if elapsed >= u64::from(timeout_ms) {
+                break;
+            }
+            TimeoutFuture::new(timeout_ms - elapsed as u32).await;
+        }
+    };
+    let cancelled = JsFuture::from(js_sys::Promise::new(&mut |resolve, _| {
+        cancel.set_onabort(Some(&resolve));
+    }));
+    let work = pin!(work(&signal, &last_activity));
+    let idle = pin!(idle);
+    let result = select(work, select(idle, cancelled)).await;
+    cancel.set_onabort(None);
+    match result {
+        Either::Left((value, _)) => Ok(value),
+        Either::Right(_) => {
+            controller.abort();
+            if cancel.aborted() {
+                Err(DownloadError::Cancelled)
+            } else {
+                Err(DownloadError::Other("下载超时，请重试".into()))
+            }
         }
     }
 }
@@ -247,15 +312,19 @@ fn audio_mime(format: &str) -> &'static str {
 
 /// Look up the current track object from the player / queue state so the
 /// download list can show its title immediately.
-async fn lookup_meta(ctx: &AppCtx, song_id: i64) -> Option<shared::Track> {
+async fn lookup_meta(ctx: &AppCtx, song_id: i64, cancel: &AbortSignal) -> Option<shared::Track> {
     let player = ctx.player.get_untracked();
     if let Some(current) = player.current.clone().filter(|t| t.id == song_id) {
         return Some(current);
     }
-    api::fetch_songs_detail(&[song_id])
-        .await
-        .ok()
-        .and_then(|l| l.into_iter().next())
+    network_stage(cancel, EXTRAS_MS, async |signal, _| {
+        api::fetch_songs_detail_with_signal(&[song_id], Some(signal)).await
+    })
+    .await
+    .ok()?
+    .ok()?
+    .into_iter()
+    .next()
 }
 
 async fn has_download(song_id: i64) -> bool {
@@ -309,7 +378,7 @@ pub async fn download_song(ctx: &AppCtx, song_id: i64) -> Result<(), DownloadErr
         remove_running(song_id);
         return Ok(());
     }
-    let track_hint = lookup_meta(ctx, song_id).await;
+    let track_hint = lookup_meta(ctx, song_id, &abort.signal()).await;
     if abort.signal().aborted() {
         remove_running(song_id);
         return Err(DownloadError::Cancelled);
@@ -391,33 +460,29 @@ async fn perform_download(
         return Err(DownloadError::Cancelled);
     }
     let quality = ctx.settings.get_untracked().download_quality.clone();
-    let playback = match api::fetch_playback(song_id, &quality).await {
-        Ok(playback) => playback,
-        Err(e) => return Err(DownloadError::Other(e)),
-    };
-    if signal.aborted() {
-        return Err(DownloadError::Cancelled);
-    }
-
-    sync_task(ctx, task_id, true, |t| t.audio_started = true);
-
-    // 1. Audio bytes (bulk of the work).
-    // ReadableStream can produce a progress callback for every small network
-    // chunk.  Updating a Leptos signal for each chunk makes the whole
-    // downloads page re-render hundreds of times per second on older
-    // Chromium (including Chrome 99).  The UI only displays integer percentages,
-    // so coalesce callbacks that would draw the same value.
-    let mut last_progress = 5u8;
-    let audio = fetch_audio(&playback, Some(&signal), |fraction| {
-        // Audio dominates the download: map progress to 10–80 %.
-        let percent = 10.0 + (fraction.clamp(0.0, 1.0) * 70.0).min(70.0);
-        let percent = percent as u8;
-        if percent != last_progress {
-            last_progress = percent;
-            sync_task(ctx, task_id, false, |t| t.progress = percent);
-        }
+    let (playback, audio) = network_stage(&signal, AUDIO_IDLE_MS, async |request, activity| {
+        let playback = api::fetch_playback_with_signal(song_id, &quality, Some(request))
+            .await
+            .map_err(DownloadError::Other)?;
+        activity.set(api::now_ms());
+        sync_task(ctx, task_id, true, |t| {
+            t.audio_started = true;
+            t.progress = 10;
+        });
+        let mut last_progress = 10;
+        let audio = fetch_audio(&playback, Some(request), |fraction| {
+            activity.set(api::now_ms());
+            // A length estimate is not EOF. Reserve 80% for completed audio.
+            let percent = (10.0 + fraction.clamp(0.0, 1.0) * 70.0).min(79.0) as u8;
+            if percent > last_progress {
+                last_progress = percent;
+                sync_task(ctx, task_id, false, |t| t.progress = percent);
+            }
+        })
+        .await?;
+        Ok::<_, DownloadError>((playback, audio))
     })
-    .await?;
+    .await??;
     let audio_len = audio.len() as u64;
     if audio_len == 0 {
         return Err(DownloadError::Other("下载到空文件".to_string()));
@@ -431,34 +496,30 @@ async fn perform_download(
     //    not be fetched is still a complete download.
     let track: shared::Track = track_hint.unwrap_or_else(|| fallback_track(song_id, name, artists));
     let source = ctx.settings.with_untracked(|s| s.lyric_source);
-    let lyric_payload = api::fetch_lyric_full(song_id, source)
-        .await
-        .ok()
-        .filter(|p| p.lrc.is_some());
-    if signal.aborted() {
-        return Err(DownloadError::Cancelled);
-    }
     let album_id = track.album_id();
-    let album_info = fetch_album_info(album_id).await;
-
-    // Full-size cover first; fall back to the 640px thumbnail when the
-    // original is missing or too large to keep.
-    let cover_bytes = {
-        let full = track.album_ref().map(|a| a.cover(1280)).unwrap_or_default();
-        let mut bytes = if full.is_empty() {
-            None
-        } else {
-            fetch_optional(&full, Some(&signal)).await
-        };
-        if bytes.is_none() {
-            let thumb = track.cover(640);
-            if !thumb.is_empty() {
-                bytes = fetch_optional(&thumb, Some(&signal)).await;
-            }
-        }
-        bytes
-    };
-    download_artist_images(&track, Some(&signal)).await;
+    let mut lyric_payload = None;
+    let mut album_info = None;
+    let mut cover_bytes = None;
+    // Keep each completed result even if another branch never returns.
+    // Dropping the pending futures on timeout also handles non-cooperative fetches.
+    let _ = network_stage(&signal, EXTRAS_MS, async |request, _| {
+        futures::join!(
+            async {
+                lyric_payload = api::fetch_lyric_full_with_signal(song_id, source, Some(request))
+                    .await
+                    .ok()
+                    .filter(|p| p.lrc.is_some());
+            },
+            async {
+                album_info = fetch_album_info(album_id, request).await;
+            },
+            async {
+                cover_bytes = fetch_cover(&track, request).await;
+            },
+            download_artist_images(&track, Some(request)),
+        );
+    })
+    .await;
     if signal.aborted() {
         return Err(DownloadError::Cancelled);
     }
@@ -497,7 +558,13 @@ async fn perform_download(
     if !signal.aborted()
         && let Some(bytes) = cover_bytes
     {
-        let _ = cache::put_cover(album_id, &bytes).await;
+        // The audio transaction already committed; a blocked image store
+        // must not keep the task at 95%.
+        let _ = select(
+            pin!(cache::put_cover(album_id, &bytes)),
+            TimeoutFuture::new(2000),
+        )
+        .await;
     }
     Ok(())
 }
@@ -505,11 +572,11 @@ async fn perform_download(
 /// Album record for the album page when opened offline. Returns `None` when
 /// the album id is unknown or the request failed; the download still
 /// succeeds without it.
-async fn fetch_album_info(album_id: i64) -> Option<shared::Album> {
+async fn fetch_album_info(album_id: i64, signal: &AbortSignal) -> Option<shared::Album> {
     if album_id == 0 {
         return None;
     }
-    match api::fetch_album(album_id).await {
+    match api::fetch_album_with_signal(album_id, Some(signal)).await {
         Ok(mut album) => {
             // The full album record includes its whole track list; drop it
             // because every song of the album is not necessarily downloaded
@@ -519,6 +586,14 @@ async fn fetch_album_info(album_id: i64) -> Option<shared::Album> {
         }
         Err(_) => None,
     }
+}
+
+async fn fetch_cover(track: &shared::Track, signal: &AbortSignal) -> Option<Vec<u8>> {
+    let full = track.album_ref().map(|a| a.cover(1280)).unwrap_or_default();
+    if let Some(bytes) = fetch_optional(&full, Some(signal)).await {
+        return Some(bytes);
+    }
+    fetch_optional(&track.cover(640), Some(signal)).await
 }
 
 /// Download every artist avatar that is not stored yet.

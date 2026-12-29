@@ -78,7 +78,7 @@ fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
                     {move || ctx.download_tasks.get().into_iter().map(|task| {
                         let failed = task.error.is_some();
                         let name = task.name.clone();
-                        let artists = task.artists.clone();
+                        let progress_text = task.progress_text();
                         let error = task.error.clone().unwrap_or_default();
                         let progress = task.progress;
                         let song_id = task.song_id;
@@ -88,7 +88,7 @@ fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
                                 <div class="info">
                                     <div class="name">{name}</div>
                                     <div class="artist">
-                                        <Show when=move || failed fallback=move || view! { {artists.clone()} }>
+                                        <Show when=move || failed fallback=move || view! { {progress_text.clone()} }>
                                             <span class="error-text">{error.clone()}</span>
                                         </Show>
                                     </div>

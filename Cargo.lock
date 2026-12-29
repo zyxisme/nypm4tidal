@@ -3363,6 +3363,7 @@ name = "web"
 version = "0.2.11"
 dependencies = [
  "console_error_panic_hook",
+ "futures",
  "gloo-timers",
  "js-sys",
  "leptos",

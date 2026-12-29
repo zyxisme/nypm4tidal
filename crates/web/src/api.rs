@@ -74,22 +74,36 @@ async fn read_response(response_value: JsValue) -> Result<Value, String> {
     })
 }
 
-async fn get_response(url: &str) -> Result<JsValue, String> {
+async fn get_response(url: &str, signal: Option<&web_sys::AbortSignal>) -> Result<JsValue, String> {
     let window = web_sys::window().ok_or_else(|| "无窗口对象".to_string())?;
-    let promise = window.fetch_with_str(url);
+    let promise = if let Some(signal) = signal {
+        let options = RequestInit::new();
+        options.set_signal(Some(signal));
+        window.fetch_with_str_and_init(url, &options)
+    } else {
+        window.fetch_with_str(url)
+    };
     JsFuture::from(promise)
         .await
         .map_err(|_| "无法连接到 nypm4tidal 服务".to_string())
 }
 
 pub async fn api(path: &str, params: &[(&str, String)]) -> Result<Value, String> {
+    api_with_signal(path, params, None).await
+}
+
+async fn api_with_signal(
+    path: &str,
+    params: &[(&str, String)],
+    signal: Option<&web_sys::AbortSignal>,
+) -> Result<Value, String> {
     let query = build_query(params);
     let url = if query.is_empty() {
         format!("/api{path}")
     } else {
         format!("/api{path}?{query}")
     };
-    read_response(get_response(&url).await?).await
+    read_response(get_response(&url, signal).await?).await
 }
 
 /// The server only accepts form changes with its marker header.
@@ -522,10 +536,19 @@ impl Playback {
 }
 
 pub async fn fetch_playback(id: i64, quality: &str) -> Result<Playback, String> {
+    fetch_playback_with_signal(id, quality, None).await
+}
+
+pub async fn fetch_playback_with_signal(
+    id: i64,
+    quality: &str,
+    signal: Option<&web_sys::AbortSignal>,
+) -> Result<Playback, String> {
     parse(
-        api(
+        api_with_signal(
             "/playback",
             &[("id", id.to_string()), ("quality", quality.to_string())],
+            signal,
         )
         .await?,
     )
@@ -536,6 +559,13 @@ pub async fn fetch_track(id: i64) -> Result<Track, String> {
 }
 
 pub async fn fetch_songs_detail(ids: &[i64]) -> Result<Vec<Track>, String> {
+    fetch_songs_detail_with_signal(ids, None).await
+}
+
+pub async fn fetch_songs_detail_with_signal(
+    ids: &[i64],
+    signal: Option<&web_sys::AbortSignal>,
+) -> Result<Vec<Track>, String> {
     let mut result = Vec::new();
     for chunk in ids.chunks(500) {
         let joined = chunk
@@ -543,7 +573,7 @@ pub async fn fetch_songs_detail(ids: &[i64]) -> Result<Vec<Track>, String> {
             .map(|i| i.to_string())
             .collect::<Vec<_>>()
             .join(",");
-        let value = api("/tracks", &[("ids", joined)]).await?;
+        let value = api_with_signal("/tracks", &[("ids", joined)], signal).await?;
         let mut part: Vec<Track> = parse(value)?;
         for track in &mut part {
             if track.name.is_empty() {
@@ -559,10 +589,19 @@ pub async fn fetch_lyric_full(
     id: i64,
     source: shared::LyricSource,
 ) -> Result<LyricPayload, String> {
+    fetch_lyric_full_with_signal(id, source, None).await
+}
+
+pub async fn fetch_lyric_full_with_signal(
+    id: i64,
+    source: shared::LyricSource,
+    signal: Option<&web_sys::AbortSignal>,
+) -> Result<LyricPayload, String> {
     parse(
-        api(
+        api_with_signal(
             "/lyric",
             &[("id", id.to_string()), ("source", source.key().into())],
+            signal,
         )
         .await?,
     )
@@ -748,7 +787,7 @@ async fn mix_tracks(id: &str, limit: u32, skip_missing: bool) -> Result<Vec<Trac
         ("offset", "0".to_string()),
         ("limit", limit.to_string()),
     ]);
-    let response = get_response(&format!("/api/mix/items?{query}")).await?;
+    let response = get_response(&format!("/api/mix/items?{query}"), None).await?;
     // The personal Mix directory can retain expired entries. Skip only those
     // when building FM, keeping errors visible for the requested daily Mix.
     if skip_missing
@@ -952,7 +991,14 @@ pub async fn playlist_remove_tracks(pid: &str, index: i64, track_id: i64) -> Res
 }
 
 pub async fn fetch_album(id: i64) -> Result<Album, String> {
-    parse(api("/album", &[("id", id.to_string())]).await?)
+    fetch_album_with_signal(id, None).await
+}
+
+pub async fn fetch_album_with_signal(
+    id: i64,
+    signal: Option<&web_sys::AbortSignal>,
+) -> Result<Album, String> {
+    parse(api_with_signal("/album", &[("id", id.to_string())], signal).await?)
 }
 
 pub async fn fetch_artist(id: i64) -> Result<Artist, String> {

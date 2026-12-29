@@ -9,8 +9,11 @@
 //! on activate; IndexedDB is a separate storage area and is never touched.
 
 use std::cell::RefCell;
+use std::pin::pin;
 use std::rc::Rc;
 
+use futures::future::{Either, select};
+use gloo_timers::future::TimeoutFuture;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, JsValue};
@@ -379,7 +382,8 @@ async fn write_transaction(
     let promise = js_sys::Promise::new(&mut |resolve, reject| {
         tx.set_oncomplete(Some(&resolve));
         tx.set_onabort(Some(&reject));
-        tx.set_onerror(Some(&reject));
+        // Request errors bubble before the abort event, when tx.error may
+        // not have been set yet. Let IndexedDB roll the transaction back.
     });
     let pending = tx.clone();
     let cancel = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
@@ -388,16 +392,34 @@ async fn write_transaction(
     if let Some(signal) = signal {
         signal.set_onabort(Some(cancel.as_ref().unchecked_ref()));
     }
-    let result = JsFuture::from(promise).await;
-    if let Some(signal) = signal {
-        signal.set_onabort(None);
-    }
-    result.map(|_| ()).map_err(|_| {
-        tx.error()
-            .map(|e| e.message())
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| "IndexedDB 事务已中止".into())
-    })
+    let finish = async {
+        JsFuture::from(promise)
+            .await
+            .map(|_| ())
+            .map_err(|_| match tx.error() {
+                Some(e) if e.name() == "QuotaExceededError" => {
+                    "本机存储空间不足，请释放空间后重试".into()
+                }
+                Some(e) if !e.message().is_empty() => e.message(),
+                _ => "本地存储事务已中止".into(),
+            })
+    };
+    let Some(signal) = signal else {
+        return finish.await;
+    };
+    // Do not report success until oncomplete, even if all put requests succeeded.
+    let result = match select(pin!(finish), TimeoutFuture::new(30_000)).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => {
+            if tx.abort().is_ok() {
+                Err("本机保存超时，请重试".into())
+            } else {
+                Err("无法确认保存结果，请刷新后查看已下载".into())
+            }
+        }
+    };
+    signal.set_onabort(None);
+    result
 }
 
 /// A song is only complete once the audio and metadata commit together.

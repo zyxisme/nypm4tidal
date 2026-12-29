@@ -376,11 +376,16 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await wait('!!window.releaseDownloadLyrics', 'downloading side resources');
   await evaluate("document.querySelector('nav a[href=\"/downloads\"]').click()");
   await wait("!!document.querySelector('[title=取消下载]')", 'download is cancellable');
-  await evaluate("document.querySelector('[title=取消下载]').click(); releaseDownloadLyrics()");
+  await evaluate("document.querySelector('[title=取消下载]').click()");
   await wait("!document.querySelector('.download-task-row') && " + stores + ".then(s => s === '0,0,0,0')",
     'cancelled download leaves no task or file');
+  expect(await evaluate('window.downloadLyricSignal?.aborted === true'), 'cancel stops pending lyric fetch without waiting for a response');
+  await evaluate('releaseDownloadLyrics()');
   await goto('/playlist/one-list', 700);
   await wait(rows + '.length === 1', 'playlist ready to retry interrupted download');
+  // Let a lyric request stay pending even after its signal fires. The audio
+  // must still reach IndexedDB, where this first transaction will be aborted.
+  await evaluate('window.holdDownloadLyrics = true');
   await evaluate(`(() => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function(...args) {
@@ -395,12 +400,17 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate(rows + "[0].dispatchEvent(new MouseEvent('contextmenu', {bubbles:true}))");
   await wait('!!' + action('下载'), 'download action available after cancel');
   await evaluate(action('下载') + '.click()');
-  await wait("window.didAbort && " + stores + ".then(s => s === '0,0,0,1')", 'aborted commit is retryable, with no orphan download data');
+  await wait("window.didAbort && window.downloadLyricSignal?.aborted && " + stores + ".then(s => s === '0,0,0,1')", 'aborted commit is retryable, with no orphan download data', 15000);
   await goto('/downloads?view=songs&case=stream-first', 700);
   await wait("!!document.querySelector('.download-task-row.failed [title=重试]')", 'failed task survives reload');
+  // A stuck album lookup must not discard lyrics that already arrived.
+  await evaluate('window.holdDownloadAlbum = true');
   await evaluate("document.querySelector('[title=重试]').click()");
+  await wait('window.downloadAlbumSignal && document.querySelector(".download-task-row .fill")?.style.width === "80%"',
+    'audio is ready while optional album data is pending');
   await wait("document.querySelector('.track.downloads .download-meta')?.textContent.includes('Lossless · 8 bit · 8 kHz')",
-    'retried download commits and shows stored resolution');
+    'retried download commits and shows stored resolution', 15000);
+  expect(await evaluate('window.downloadAlbumSignal.aborted'), 'expired album request is aborted');
   await wait("(" + cachedLyric.toString() + ")(7).then(p => p?.lrc?.lyric?.includes('時計'))",
     'retried download commits lyrics to the local cache');
   await evaluate("document.querySelector('.track.downloads').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))");
@@ -800,7 +810,10 @@ function installFixtures() {
   window.settingsWrites = 0;
   const result = (data, status = 200) => new Response(JSON.stringify(data), { status });
   const user = { id: 8, nickname: 'Test' };
-  const track = (id, index) => ({ id, index, title: 'Test ' + id, duration: 10, audioQuality: 'HI_RES_LOSSLESS', streamReady: true, allowStreaming: true });
+  const track = (id, index) => ({
+    id, index, album: window.holdDownloadAlbum ? { id } : undefined,
+    title: 'Test ' + id, duration: 10, audioQuality: 'HI_RES_LOSSLESS', streamReady: true, allowStreaming: true,
+  });
   const playlist = (id, title) => ({ id, title, creator: user, public: true });
   window.offsets = { album: [], artist: [], video: [], playlist: [] };
   window.mixRequests = window.mixItems = window.playbackRequests = 0;
@@ -921,9 +934,16 @@ function installFixtures() {
         }
         return result([track(7)]);
       case '/api/track': return result(track(7));
+      case '/api/album':
+        if (!window.holdDownloadAlbum) return result({}, 404);
+        window.downloadAlbumSignal = options?.signal || input.signal;
+        return pending;
       case '/api/lyric':
         window.lyricRequests++;
-        if (window.holdDownloadLyrics) await new Promise(resolve => { window.releaseDownloadLyrics = resolve; });
+        if (window.holdDownloadLyrics) {
+          window.downloadLyricSignal = options?.signal || input.signal;
+          await new Promise(resolve => { window.releaseDownloadLyrics = resolve; });
+        }
         if (test === 'offline') return result({}, 503);
         if (url.searchParams.get('source') === 'qq') {
           await new Promise(resolve => { window.releaseLyrics = resolve; });
