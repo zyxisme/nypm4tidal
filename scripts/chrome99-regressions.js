@@ -382,6 +382,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await wait(visibleLine, 'an empty lookup can recover on the next open');
   await source('netease');
   await wait(first + "?.textContent.includes('tokei') && playbackRequests === 1", 'changing lyrics provider leaves audio playing');
+  await checkQueueEnd({ evaluate, wait, expect });
   await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
   await wait("!!document.querySelector('.lyrics-page.lyrics-hidden')", 'close lyrics');
   await evaluate("document.querySelector('.player [title=\"随机播放\"]').click()");
@@ -481,6 +482,43 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate("document.querySelector('.player .lyrics-button').click()");
   await wait("savedPlayer.current?.id === 7 && document.querySelector('#lyric-line-0')?.textContent.includes('时钟')", 'saved downloads retain extra lyrics after going offline');
 };
+
+async function checkQueueEnd({ evaluate, wait, expect }) {
+  // Seek close to the end, then let the browser deliver the real ended event.
+  const finish = () => evaluate(`(async () => {
+    const slider = document.querySelector('.player .progress-bar input');
+    const controls = [...document.querySelectorAll('.player .controls *, .lyrics-slider')];
+    slider.value = Number(slider.max) - 0.5;
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise(requestAnimationFrame);
+    return controls.every(el => el.isConnected);
+  })()`);
+  const playing = "document.querySelector('.player .play.active')";
+  const lastRequest = (await evaluate('playbackRequests')) + 1;
+  await finish();
+  await wait(`savedPlayer.index === savedPlayer.list.length - 1 && playbackRequests === ${lastRequest} && ${playing}
+    && +document.querySelector('.lyrics-slider').value > 0`, 'queue advances to the last track');
+  await evaluate(`window.lastSliders = [...document.querySelectorAll('.player .progress-bar input, .lyrics-slider')]`);
+  expect(await finish(), 'progress changes do not rebuild playback controls');
+  await wait(`!${playing} && +document.querySelector('.lyrics-slider').value === +document.querySelector('.lyrics-slider').max`,
+    'non-repeating queue stops at the end');
+  expect(await evaluate(`lastSliders.length === 2 && lastSliders.every(s => s.isConnected && +s.value === +s.max)`),
+    'progress updates and stopping retain both player controls');
+  expect(await evaluate(`!navigator.mediaSession || navigator.mediaSession.playbackState === 'paused'`),
+    'system media controls stop with the queue');
+  expect(await evaluate(`(() => {
+    const page = document.querySelector('.lyrics-page:not(.lyrics-hidden)');
+    const play = page?.querySelector('#play');
+    if (!play || !page.querySelector('.controls .title')?.textContent.trim()) return false;
+    const r = play.getBoundingClientRect();
+    return r.width > 0 && play.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  })()`), 'last track and replay button stay visible after the queue ends');
+  await evaluate("document.querySelector('.lyrics-page #play').click()");
+  await wait(`${playing} && +document.querySelector('.lyrics-slider').value > 0
+    && +document.querySelector('.lyrics-slider').value < +document.querySelector('.lyrics-slider').max`,
+    'replay starts the last track again');
+  expect(await evaluate('playbackRequests') === lastRequest, 'replay reuses the finished source');
+}
 
 async function viewport(send, width) {
   await send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });

@@ -777,13 +777,8 @@ fn replay_current(ctx: &AppCtx) {
 }
 
 fn stop_playback(ctx: &AppCtx) {
-    if let Some(a) = audio() {
-        let _ = a.pause();
-    }
-    ctx.player.update(|p| {
-        p.playing = false;
-        p.loading = false;
-    });
+    ctx.player.update(|p| p.loading = false);
+    pause(ctx);
 }
 
 pub fn play_next(ctx: &AppCtx, user_initiated: bool) {
@@ -809,7 +804,11 @@ pub fn play_next(ctx: &AppCtx, user_initiated: bool) {
         return;
     }
     let Some(next_idx) = state.next_index(state.active_index()) else {
-        next_generation();
+        // A natural end leaves a valid source that can replay without a new request.
+        // A manual skip must still cancel any pending load.
+        if user_initiated {
+            next_generation();
+        }
         stop_playback(ctx);
         return;
     };
@@ -1165,20 +1164,19 @@ pub fn spawn_ticker(ctx: AppCtx) {
     spawn_local(async move {
         loop {
             TimeoutFuture::new(250).await;
-            if let Some(a) = audio() {
-                let state = ctx.player.get_untracked();
-                if state.current.is_some() {
-                    let time = a.current_time();
-                    let duration = a.duration();
-                    if state.playing {
-                        ctx.player.update(|p| {
-                            p.time = if time.is_finite() { time } else { 0.0 };
-                            if duration.is_finite() && duration > 0.0 {
-                                p.duration = duration;
-                            }
-                        });
+            if ctx
+                .player
+                .with_untracked(|p| p.playing && p.current.is_some())
+                && let Some(a) = audio()
+            {
+                let time = a.current_time();
+                let duration = a.duration();
+                ctx.player.update(|p| {
+                    p.time = if time.is_finite() { time } else { 0.0 };
+                    if duration.is_finite() && duration > 0.0 {
+                        p.duration = duration;
                     }
-                }
+                });
             }
         }
     });

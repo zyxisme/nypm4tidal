@@ -1366,9 +1366,25 @@ pub fn PlayerBar() -> impl IntoView {
     let location = use_location();
     let pathname = location.pathname;
     let navigate = use_navigate();
+    // Keep progress ticks out of the view that owns the controls and cover.
+    let elapsed = Memo::new(move |_| ctx.player.with(|p| p.time));
+    let playing = Memo::new(move |_| ctx.player.with(|p| p.playing && !p.loading));
+    let current = Memo::new(move |_| ctx.player.with(|p| p.current.clone()));
+    let playback = Memo::new(move |_| {
+        ctx.player.with(|p| {
+            (
+                p.playlist_source.path.clone(),
+                p.duration,
+                p.repeat_mode,
+                p.shuffle,
+                p.reversed,
+                p.is_personal_fm,
+            )
+        })
+    });
     let visible = move || {
         let p = pathname.get();
-        ctx.player.with(|p| p.current.is_some())
+        current.with(Option::is_some)
             && !p.starts_with("/login")
             && (!p.starts_with("/mv") || ctx.text_only.get())
     };
@@ -1403,10 +1419,10 @@ pub fn PlayerBar() -> impl IntoView {
     view! {
         <Show when=visible>
             {move || {
-                let s = body_ctx.player.get();
-                let Some(track) = s.current.clone() else {
+                let Some(track) = current.get() else {
                     return view! { <div></div> }.into_any();
                 };
+                let (source_path, duration, repeat_mode, shuffle, reversed, is_fm) = playback.get();
                 let settings = body_ctx.settings.get();
                 let liked = Memo::new({
                     let ctx_like = body_ctx.clone();
@@ -1423,23 +1439,16 @@ pub fn PlayerBar() -> impl IntoView {
                 let quality = track.quality_detail();
                 let artists = track.artist_refs().to_vec();
                 let artists_text = track.artist_names();
-                let duration = if s.duration > 0.5 {
-                    s.duration
+                let duration = if duration > 0.5 {
+                    duration
                 } else {
                     track.duration_ms() as f64 / 1000.0
                 };
                 let duration = if duration > 0.0 { duration } else { 1.0 };
-                let progress = (s.time / duration).clamp(0.0, 1.0) * 100.0;
+                let progress = move || (elapsed.get() / duration).clamp(0.0, 1.0) * 100.0;
                 let volume_pct = (settings.volume * 100.0).clamp(0.0, 100.0);
                 let album_id = track.album_id();
-                let has_list = !s.is_personal_fm && !s.playlist_source.path.is_empty();
-                let source_path = s.playlist_source.path.clone();
-                let is_fm = s.is_personal_fm;
-                let playing = s.playing;
-                let loading = s.loading;
-                let repeat_mode = s.repeat_mode;
-                let shuffle = s.shuffle;
-                let reversed = s.reversed;
+                let has_list = !is_fm && !source_path.is_empty();
                 let nyancat = settings.nyancat_style && !settings.text_only();
                 let show_reversed = settings.enable_reversed_mode;
                 let show_lyrics = body_ctx.show_lyrics.get();
@@ -1486,14 +1495,6 @@ pub fn PlayerBar() -> impl IntoView {
                 } else {
                     "repeat"
                 };
-                let play_icon = if loading {
-                    "play"
-                } else if playing {
-                    "pause"
-                } else {
-                    "play"
-                };
-
                 view! {
                     <div
                         class="player"
@@ -1503,7 +1504,7 @@ pub fn PlayerBar() -> impl IntoView {
                         <div
                             class="progress-bar"
                             class:nyancat=nyancat
-                            class:nyancat-stop=nyancat && !playing
+                            class:nyancat-stop=move || nyancat && !playing.get()
                             on:click=|ev| ev.stop_propagation()
                         >
                             <input
@@ -1512,8 +1513,8 @@ pub fn PlayerBar() -> impl IntoView {
                                 min="0"
                                 max=format!("{duration:.2}")
                                 step="0.1"
-                                prop:value=format!("{:.2}", s.time)
-                                style=format!("--percent:{progress:.2}%")
+                                prop:value=move || format!("{:.2}", elapsed.get())
+                                style=move || format!("--percent:{:.2}%", progress())
                                 on:input=on_seek.clone()
                                 on:change=on_seek.clone()
                             />
@@ -1587,11 +1588,11 @@ pub fn PlayerBar() -> impl IntoView {
                                     </Show>
                                     <button
                                         class="button-icon play"
-                                        class:active=move || playing
-                                        title=if playing { "暂停" } else { "播放" }
+                                        class:active=move || playing.get()
+                                        title=move || if playing.get() { "暂停" } else { "播放" }
                                         on:click=move |_| player::toggle_play(&ctx_play)
                                     >
-                                        <Icon name=play_icon />
+                                        {move || view! { <Icon name=if playing.get() { "pause" } else { "play" } /> }}
                                     </button>
                                     <button class="button-icon" title="下一首" on:click=move |_| player::play_next(&ctx_next, true)>
                                         <Icon name="next" />

@@ -82,12 +82,12 @@ pub fn LyricsPage() -> impl IntoView {
     // Keep the cover and range inputs mounted during time updates and drags.
     let current_track = Memo::new(move |_| ctx.player.with(|p| p.current.clone()));
     let elapsed = Memo::new(move |_| ctx.player.with(|p| p.time));
+    let playing = Memo::new(move |_| ctx.player.with(|p| p.playing));
     let playback = Memo::new(move |_| {
         ctx.player.with(|p| {
             (
                 p.playlist_source.path.clone(),
                 p.duration,
-                p.playing,
                 p.repeat_mode,
                 p.shuffle,
                 p.is_personal_fm,
@@ -335,7 +335,7 @@ pub fn LyricsPage() -> impl IntoView {
                     let Some(track) = track_opt else {
                         return view! { <div></div> }.into_any();
                     };
-                    let (source_path, duration, playing, repeat_mode, shuffle, is_fm) = playback.get();
+                    let (source_path, duration, repeat_mode, shuffle, is_fm) = playback.get();
                     let track_id = track.id;
                     let title = track.name.clone();
                     let quality = track.quality_detail();
@@ -542,11 +542,7 @@ pub fn LyricsPage() -> impl IntoView {
                                             </button>
                                         </Show>
                                         <button id="play" class="button-icon" title="播放/暂停" on:click=move |_| player::toggle_play(&ctx_play)>
-                                            {if playing {
-                                                view! { <Icon name="pause" /> }.into_any()
-                                            } else {
-                                                view! { <Icon name="play" /> }.into_any()
-                                            }}
+                                            {move || view! { <Icon name=if playing.get() { "pause" } else { "play" } /> }}
                                         </button>
                                         <button class="button-icon" title="下一首" on:click=move |_| player::play_next(&ctx_next, true)>
                                             <Icon name="next" />
