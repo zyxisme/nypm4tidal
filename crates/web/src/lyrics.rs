@@ -109,6 +109,28 @@ pub fn LyricsPage() -> impl IntoView {
         })
     });
 
+    // The artwork, rotating layers and palette must all follow the same cached cover.
+    let local_cover = Memo::new(move |_| {
+        if ctx.text_only.get() {
+            return None;
+        }
+        let album_id = current_track.with(|t| t.as_ref().map(|t| t.album_id()))?;
+        ctx.downloaded_ids.track();
+        Some(crate::downloads::local_cover_url(album_id))
+    });
+    let cover_url = move |size| {
+        local_cover
+            .get()
+            .and_then(|url| url.get())
+            .unwrap_or_else(|| {
+                current_track.with(|t| {
+                    t.as_ref()
+                        .map(|t| t.cover_or_default(size))
+                        .unwrap_or_default()
+                })
+            })
+    };
+
     // Cover-derived gradient for the "on" lyrics background (upstream uses
     // Vibrant's DarkMuted palette).
     Effect::new(move |_| {
@@ -126,7 +148,7 @@ pub fn LyricsPage() -> impl IntoView {
         };
         let id = track.id;
         bg_gradient.set(format!("background:{};", gradient_for(Some(&track))));
-        let cover = track.cover_or_default(256);
+        let cover = cover_url(256);
         spawn_local(async move {
             if let Some(palette) = crate::util::cover_palette(&cover).await {
                 let still = current_track.get_untracked().map(|t| t.id).unwrap_or(0) == id;
@@ -211,7 +233,13 @@ pub fn LyricsPage() -> impl IntoView {
         };
         let choice = source.get();
         let key = (id, choice, retry.get());
-        if !ctx.show_lyrics.get() || !visible.get() || last == Some(Some(key)) {
+        if !ctx.show_lyrics.get() || !visible.get() {
+            return last.flatten();
+        }
+        // Reuse a pending request or usable lyrics, not a previous empty/error result.
+        if last == Some(Some(key))
+            && (loading.get_untracked() || lines.with_untracked(|list| !list.is_empty()))
+        {
             return last.flatten();
         }
         let token = generation.get_untracked() + 1;
@@ -245,7 +273,10 @@ pub fn LyricsPage() -> impl IntoView {
     // Memo only notifies when the active index changes. Re-measure after
     // rendering, including when the same line changes height or is reopened.
     Effect::new(move |_| {
-        if ctx.show_lyrics.get() && visible.get() && active_index.get() >= 0 {
+        if ctx.show_lyrics.get() && visible.get() {
+            fullscreen.track();
+            active_index.track();
+            lines.track();
             translation.track();
             romaji.track();
             font_size.track();
@@ -258,13 +289,6 @@ pub fn LyricsPage() -> impl IntoView {
         }
     });
     on_cleanup(move || resize.remove());
-
-    let bg_image_url = Memo::new(move |_| {
-        current_track
-            .get()
-            .map(|t| t.cover_or_default(512))
-            .unwrap_or_default()
-    });
 
     view! {
         <div
@@ -283,7 +307,7 @@ pub fn LyricsPage() -> impl IntoView {
                 let mode = background.get();
                 match mode.as_str() {
                     "blur" | "dynamic" => {
-                        let img = bg_image_url.get();
+                        let img = cover_url(512);
                         let style = format!("background-image:url('{}');", img.replace('\'', "%27"));
                         let cls = if mode == "dynamic" {
                             "lyrics-background dynamic-background"
@@ -315,10 +339,7 @@ pub fn LyricsPage() -> impl IntoView {
                     let track_id = track.id;
                     let title = track.name.clone();
                     let quality = track.quality_detail();
-                    let cover = (!ctx.text_only.get()).then(|| crate::downloads::local_cover_source(
-                        track.album_id(),
-                        track.cover_or_default(1024),
-                    ));
+                    let show_cover = !ctx.text_only.get();
                     let artist = track.artist_refs().first().cloned();
                     let album = track.album_ref().cloned();
                     let liked = Memo::new({
@@ -375,10 +396,10 @@ pub fn LyricsPage() -> impl IntoView {
                             <Show when=move || show_time.get()>
                                 <div class="date">{move || date.get()}</div>
                             </Show>
-                            {cover.map(|src| view! {
+                            {show_cover.then(|| view! {
                                 <div class="cover">
                                     <div class="cover-container">
-                                        <img src=move || src.get() on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
+                                        <img src=move || cover_url(1024) on:error=util::cover_error on:load=util::sync_cover_shadow loading="lazy" alt="" />
                                         <div class="shadow"></div>
                                     </div>
                                 </div>
@@ -576,6 +597,10 @@ pub fn LyricsPage() -> impl IntoView {
                 <div id="lyrics-container" class="lyrics-container" style=move || format!("font-size:{}px;", font_size.get())>
                     <div id="line-1" class="line"></div>
                     {move || {
+                        // Rebuild the visible rows from the retained payload on each open.
+                        if !ctx.show_lyrics.get() {
+                            return Vec::new();
+                        }
                         let list = lines.get();
                         let show_translation = translation.get();
                         let show_romaji = romaji.get();

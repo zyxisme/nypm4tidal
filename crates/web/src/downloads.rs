@@ -1026,10 +1026,16 @@ thread_local! {
 /// asynchronously: it starts as `network` and flips to the blob URL once the
 /// local cover has been read.
 pub fn local_cover_source(album_id: i64, network: String) -> Memo<String> {
-    let local = RwSignal::new(None::<String>);
+    let local = local_cover_url(album_id);
+    Memo::new(move |_| local.get().unwrap_or_else(|| network.clone()))
+}
+
+/// Share one local lookup between artwork variants with different network sizes.
+pub(crate) fn local_cover_url(album_id: i64) -> ReadSignal<Option<String>> {
+    let (local, set_local) = signal(None::<String>);
     let cached = COVER_URLS.with(|m| m.borrow().get(&album_id).cloned());
     match cached {
-        Some(url) => local.set(Some(url)),
+        Some(url) => set_local.set(Some(url)),
         None if album_id != 0 && !COVER_MISS.with(|m| m.borrow().contains(&album_id)) => {
             leptos::task::spawn_local(async move {
                 let bytes = cache::get_cover(album_id).await.ok().flatten();
@@ -1040,7 +1046,7 @@ pub fn local_cover_source(album_id: i64, network: String) -> Memo<String> {
                 match url {
                     Some(url) => {
                         COVER_URLS.with(|m| m.borrow_mut().insert(album_id, url.clone()));
-                        local.set(Some(url));
+                        set_local.set(Some(url));
                     }
                     None => {
                         COVER_MISS.with(|m| {
@@ -1052,7 +1058,7 @@ pub fn local_cover_source(album_id: i64, network: String) -> Memo<String> {
         }
         None => {}
     }
-    Memo::new(move |_| local.get().unwrap_or_else(|| network.clone()))
+    local
 }
 
 /// Drop the cached blob URL for an album (called when its cover is deleted).

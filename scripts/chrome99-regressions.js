@@ -323,6 +323,21 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   })()`;
   await evaluate("window.progressInput = document.querySelector('.lyrics-slider')");
   await wait(centered, 'active lyric centered within its own scroll area');
+  const reopenLyrics = async () => {
+    await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
+    await wait("document.querySelector('.lyrics-page.lyrics-hidden')?.getBoundingClientRect().top >= innerHeight - 1", 'lyrics page fully closed');
+    await evaluate("document.querySelector('.player .lyrics-button').click()");
+    await wait("Math.abs(document.querySelector('.lyrics-page').getBoundingClientRect().top) < 1", 'lyrics page fully reopened');
+  };
+  const visibleLine = `(() => {
+    const line = document.querySelector('#lyrics-container .highlight .content, #lyrics-container .untimed .content');
+    if (!line?.textContent.trim()) return false;
+    const r = line.getBoundingClientRect();
+    return line.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  })()`;
+  await reopenLyrics();
+  await wait(visibleLine + ' && ' + centered, 'same track reopens with a visible centered lyric');
+  expect(await evaluate('lyricRequests === 1'), 'reopening a successful lookup reuses the lyrics');
   expect(await evaluate(styledSelect('.lyric-toolbar select')), 'lyrics source has dropdown styling');
   for (const width of [768, 320]) {
     await viewport(send, width);
@@ -362,6 +377,9 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   expect(await evaluate(first + "?.textContent === 'Original only'"), 'late provider response cannot overwrite current selection');
   await source('lrclib');
   await wait("!!document.querySelector('.lyrics-page .lyrics-empty') && !" + first, 'a missing manual match never substitutes another provider');
+  await evaluate('window.lyricMatchAvailable = true');
+  await reopenLyrics();
+  await wait(visibleLine, 'an empty lookup can recover on the next open');
   await source('netease');
   await wait(first + "?.textContent.includes('tokei') && playbackRequests === 1", 'changing lyrics provider leaves audio playing');
   await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
@@ -445,6 +463,17 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate("document.querySelector('.player .lyrics-button').click()");
   await wait(first + "?.textContent.includes('駅') && " + first + ".textContent.includes('车站') && " + first + ".textContent.includes('eki')", 'untimed lyrics with translation and reading work offline');
   expect(await evaluate("!document.querySelector('.lyrics-page .highlight')"), 'plain text has no invented playback time');
+  await wait(`(() => {
+    const art = document.querySelector('.lyrics-page .cover img');
+    const layers = [...document.querySelectorAll('.lyrics-page .dynamic-background > div')];
+    return art?.naturalWidth && art.currentSrc.startsWith('blob:') && layers.length === 2 &&
+      layers.every(layer => {
+        const style = getComputedStyle(layer);
+        return style.backgroundImage.includes(art.currentSrc) && style.animationName === 'lyrics-rotate';
+      });
+  })()`, 'offline rotating layers use the decoded local cover');
+  await reopenLyrics();
+  await wait(visibleLine + ' && !lyricRequests', 'offline plain lyrics remain visible after reopening without network requests');
   await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
   await evaluate("document.querySelector('.player [title=下一首]').click()");
   await wait("savedPlayer.current?.id === 10", 'offline queue advances before reopening saved lyrics');
@@ -920,7 +949,7 @@ function installFixtures() {
           if (params.has('player')) window.savedPlayer = JSON.parse(params.get('player'));
           return result({ saved: true });
         }
-        const settings = test === 'stream-first' ? { cacheEnabled: false } : {};
+        const settings = test === 'stream-first' ? { cacheEnabled: false, lyricsBackground: 'dynamic' } : {};
         return result({ initialized: true, settings, player: {} });
       }
       case '/api/account':
@@ -1032,7 +1061,7 @@ function installFixtures() {
           return result({ source:'qq', lrc:{ lyric:'Late response' } });
         }
         if (url.searchParams.get('source') === 'tidal') return result({ source: 'tidal', lrc: { lyric: 'Original only' } });
-        if (url.searchParams.get('source') === 'lrclib') return result({});
+        if (url.searchParams.get('source') === 'lrclib' && !window.lyricMatchAvailable) return result({});
         return result({
           source: 'netease',
           lrc: { lyric: '[00:00.00]時計です\n[00:08.50]机です' },
