@@ -50,7 +50,7 @@ fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
         move |_| {
             let confirmed = web_sys::window()
                 .and_then(|w| {
-                    w.confirm_with_message("确定要删除所有已下载的歌曲吗？")
+                    w.confirm_with_message("停止所有下载并删除本机所有已下载歌曲？")
                         .ok()
                 })
                 .unwrap_or(false);
@@ -65,10 +65,13 @@ fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
             <div class="downloads-summary">
                 <span>
                     {move || format!("已下载 {} 首 · {}", downloads.get().len(), crate::cache::human_bytes(total_bytes.get()))}
+                    {move || crate::downloads::queue_label(&ctx)}
                 </span>
                 <span class="buttons">
                     <Show when=move || !downloads.get().is_empty()>
                         <A href="/downloads">"管理"</A>
+                    </Show>
+                    <Show when=move || !downloads.with(Vec::is_empty) || !ctx.download_tasks.with(Vec::is_empty) || ctx.download_queue.with(|q| !q.is_empty())>
                         <button on:click=clear_all>"清空下载"</button>
                     </Show>
                 </span>
@@ -488,6 +491,24 @@ pub fn SettingsPage() -> impl IntoView {
                         >
                             {QUALITIES.iter().map(|(value, name, detail)| {
                                 view! { <option value=*value>{format!("{name} - {detail}")}</option> }
+                            }).collect_view()}
+                        </select>
+                    </div>
+                </div>
+                <div class="item">
+                    <div class="left"><div class="title">"同时下载歌曲数"</div></div>
+                    <div class="right">
+                        <select
+                            id="download-concurrency"
+                            prop:value=move || settings.with(|s| s.download_concurrency.to_string())
+                            on:change=move |ev| {
+                                if let Ok(limit @ 1..=shared::preferences::MAX_DOWNLOAD_CONCURRENCY) = event_target_value(&ev).parse() {
+                                    settings.update(|s| s.download_concurrency = limit);
+                                }
+                            }
+                        >
+                            {(1..=shared::preferences::MAX_DOWNLOAD_CONCURRENCY).map(|n| {
+                                view! { <option value=n.to_string()>{format!("{n} 首")}</option> }
                             }).collect_view()}
                         </select>
                     </div>

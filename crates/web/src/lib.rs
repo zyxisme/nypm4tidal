@@ -60,6 +60,7 @@ fn app(state: Option<shared::preferences::ClientState>) -> impl IntoView {
     ctx.refresh_account();
     ctx.load_explore_categories();
     ctx.refresh_downloaded_ids();
+    downloads::watch_concurrency(ctx);
     // Downloads interrupted by a reload or a closed tab come back as
     // retryable entries on the downloads page.
     let ctx_recover = ctx.clone();

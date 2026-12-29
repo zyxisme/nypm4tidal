@@ -125,6 +125,8 @@ pub enum DownloadSort {
     Size,
 }
 
+pub const MAX_DOWNLOAD_CONCURRENCY: u8 = 5;
+
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
@@ -135,6 +137,8 @@ pub struct Settings {
     pub music_quality: String,
     /// Quality used when downloading songs for offline playback.
     pub download_quality: String,
+    /// Per-tab limit shared by individual downloads, retries and batches.
+    pub download_concurrency: u8,
     pub lyric_font_size: u32,
     pub lyric_source: crate::LyricSource,
     pub show_lyrics: bool,
@@ -165,6 +169,7 @@ impl Default for Settings {
             theme_color: "default".into(),
             music_quality: "high".into(),
             download_quality: "high".into(),
+            download_concurrency: 3,
             lyric_font_size: 28,
             lyric_source: crate::LyricSource::Auto,
             show_lyrics: true,
@@ -195,6 +200,7 @@ impl Settings {
         let quality = |s: &str| matches!(s, "low" | "high" | "lossless" | "hires");
         quality(&self.music_quality)
             && quality(&self.download_quality)
+            && (1..=MAX_DOWNLOAD_CONCURRENCY).contains(&self.download_concurrency)
             && matches!(self.playlist_filter.as_str(), "all" | "mine" | "liked")
             && matches!(self.lang.as_str(), "zh-CN" | "zh-TW" | "en" | "tr")
             && (self.text_only() || matches!(self.appearance.as_str(), "auto" | "light" | "dark"))

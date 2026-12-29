@@ -51,7 +51,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     await goto('/settings?case=preferences', 700);
     const clean = "!localStorage.getItem('nypm4tidal.settings') && !localStorage.getItem('nypm4tidal.player')";
     await wait(clean + " && localStorage.getItem('other.app') === 'untouched'", 'one-time migration removes only legacy keys');
-    expect(await evaluate(read + ".then(({settings:s})=>s.lang==='tr' && s.downloadQuality==='high' && !('retiredOption' in s))"), 'invalid legacy fields do not discard other preferences');
+    expect(await evaluate(read + ".then(({settings:s})=>s.lang==='tr' && s.downloadConcurrency===3 && s.downloadQuality==='high' && !('retiredOption' in s))"), 'invalid legacy fields do not discard other preferences');
     expect(await evaluate("document.querySelector('#show-lyrics-translation')?.checked === false && document.querySelector('#show-lyrics-romaji')?.checked === true"), 'legacy translation choice and default romaji switch');
     const volume = "document.querySelector('.player .volume-slider')";
     await wait(volume + "?.value === '0.35' && document.querySelector('.player .play use')?.getAttribute('href') === '#icon-play'", 'restored queue is paused with its real volume');
@@ -68,6 +68,9 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
       const download = [...document.querySelectorAll('.settings-page select')].filter(el => el.querySelector('option[value=lossless]'))[1];
       download.value = 'lossless';
       download.dispatchEvent(new Event('change',{bubbles:true}));
+      const limit = document.querySelector('#download-concurrency');
+      limit.value = '2';
+      limit.dispatchEvent(new Event('change', { bubbles: true }));
       document.querySelectorAll('.settings-page input[type=checkbox]').forEach(el=>el.click());
     })()`);
     await evaluate(`(() => {
@@ -76,7 +79,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
       el.dispatchEvent(new Event('input',{bubbles:true}));
     })()`);
     await evaluate("document.querySelector('.player [title=静音]').click()");
-    await wait(read + ".then(({settings:s,player:p})=>s.appearance==='dark' && s.lyricsBackground==='dynamic' && s.volume===0 && s.volumeBeforeMute===0.47 && p.index===1 && p.time===3.5)", 'server retains rapid edits and migrated progress');
+    await wait(read + ".then(({settings:s,player:p})=>s.downloadConcurrency===2 && s.appearance==='dark' && s.lyricsBackground==='dynamic' && s.volume===0 && s.volumeBeforeMute===0.47 && p.index===1 && p.time===3.5)", 'server retains rapid edits and migrated progress');
     await evaluate("localStorage.setItem('nypm4tidal.settings', JSON.stringify({appearance:'light'}))");
     await goto('/settings?case=preferences', 700);
     await wait(clean + " && settingsWrites === 0 && document.body.dataset.theme === 'dark'", 'stale settings cannot overwrite the server');
@@ -87,7 +90,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
       document.querySelector('.settings-page option[value=tr]')?.selected &&
       ${volume}?.value === '0'`, 'empty browser restores appearance, language, lyrics and mute');
     expect(await evaluate(`document.querySelector('.settings-page .lyric-source')?.value === 'netease' &&
-      [...document.querySelectorAll('.settings-page select:not(.lyric-source)')].map(e=>e.value).join() === 'tr,dark,ocean,hires,dynamic,36,lossless' &&
+      [...document.querySelectorAll('.settings-page select:not(.lyric-source)')].map(e=>e.value).join() === 'tr,dark,ocean,hires,dynamic,36,lossless,2' &&
       document.querySelector('#show-lyrics')?.checked === false &&
       document.querySelector('#show-lyrics-translation')?.checked && !document.querySelector('#show-lyrics-romaji')?.checked &&
       [...document.querySelectorAll('.settings-page input[type=checkbox]:not(#show-lyrics):not(#show-lyrics-translation):not(#show-lyrics-romaji)')].map(e=>Number(e.checked)).join() === '1,1,1,1,0'`), 'all settings controls match their saved values');
@@ -195,6 +198,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     return;
   }
 
+  await checkParallelDownloads({ evaluate, goto, wait, expect, sleep });
   await checkArtwork({ send, evaluate, goto, expect, wait });
   await checkSearch({ send, evaluate, goto, wait, sleep, expect });
 
@@ -538,6 +542,67 @@ async function checkSearch({ send, evaluate, goto, wait, sleep, expect }) {
     'a late search response leaves the new page undisturbed');
 }
 
+async function checkParallelDownloads({ evaluate, goto, wait, expect, sleep }) {
+  const stores = '(' + downloadState.toString() + ')()';
+  const gates = 'window.audioGates';
+  const live = gates + '.filter(g => !g.finished && !g.signal.aborted)';
+  const queue = "document.querySelector('.downloads-summary')?.textContent";
+  const start = async (withSingle = false) => {
+    await goto('/playlist/one-list?case=parallel', 700);
+    const button = "document.querySelector('[title=下载全部]')";
+    await wait('!!' + button, 'batch download available');
+    if (withSingle) {
+      const rows = "document.querySelectorAll('.page-playlist .track.playlist')";
+      const menu = "Array.from(document.querySelectorAll('.menu .item'))";
+      const action = label => menu + ".find(e => e.textContent === '" + label + "')";
+      await evaluate(rows + "[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))");
+      await wait('!!' + action('下载'), 'single song download available');
+      await evaluate(action('下载') + '.click()');
+      await wait(gates + '.length === 1', 'single transfer starts before the overlapping batch');
+    }
+    await evaluate(button + '.click()');
+    await wait(gates + '.length === 3', 'three audio transfers start before any finishes');
+    await evaluate("history.pushState(null, '', '/settings'); dispatchEvent(new PopStateEvent('popstate'))");
+    await wait(queue + "?.includes('4 首排队中') && document.querySelectorAll('.download-task').length === 3",
+      'batch deduplicates non-adjacent repeats and shows the waiting count');
+  };
+  const limit = n => evaluate("(() => { const el = document.querySelector('#download-concurrency'); el.value = " +
+    n + "; el.dispatchEvent(new Event('change', { bubbles: true })); })()");
+  const clear = async () => {
+    await evaluate("document.querySelector('.downloads-summary button').click()");
+    await wait(stores + ".then(s => s === '0,0,0,0')",
+      'clear removes the download data and tasks');
+  };
+
+  await start();
+  await limit(4);
+  await wait(gates + '.length === 4', 'raising concurrency fills a new slot immediately');
+  await limit(2);
+  await evaluate(live + '[0].finish(false)');
+  await wait("!!document.querySelector('.download-task.failed [title=重试]')", 'one failed transfer can be retried');
+  await evaluate("document.querySelector('.download-task.failed [title=重试]').click()");
+  await wait(queue + "?.includes('4 首排队中')", 'retry shares the batch queue');
+  expect(await evaluate(live + '.length === 3 && ' + gates + '.length === 4'),
+    'lowering concurrency leaves other transfers intact and blocks new ones');
+  await evaluate("document.querySelector('.download-task:not(.failed) [title=取消下载]').click()");
+  await wait(live + '.length === 2 && ' + gates + '.some(g => g.signal.aborted)', 'cancel affects only one transfer');
+  for (const total of [6, 8]) {
+    await evaluate(live + '.forEach(g => g.finish(true))');
+    await wait(gates + '.length === ' + total + ' && ' + live + '.length === 2', 'finished slots refill at the lower limit');
+  }
+  await evaluate(live + '.forEach(g => g.finish(true))');
+  await wait("!document.querySelector('.download-task') && " + stores +
+    ".then(s => { const [audio, meta, , tasks] = s.split(',').map(Number); return audio === 6 && meta === 6 && !tasks; })",
+    'remaining songs and the retry commit exactly once');
+  await clear();
+
+  await start(true);
+  await clear();
+  await sleep(200);
+  expect(await evaluate(gates + '.length === 3 && ' + gates + '.every(g => g.signal.aborted)'),
+    'clearing downloads aborts active transfers without starting queued songs');
+}
+
 async function downloadState() {
   const db = await new Promise((resolve, reject) => {
     const req = indexedDB.open('nypm4tidal');
@@ -817,11 +882,21 @@ function installFixtures() {
   const playlist = (id, title) => ({ id, title, creator: user, public: true });
   window.offsets = { album: [], artist: [], video: [], playlist: [] };
   window.mixRequests = window.mixItems = window.playbackRequests = 0;
+  if (test === 'parallel') window.audioGates = [];
   window.confirm = () => true;
   const pending = new Promise(resolve => { window.release = resolve; });
   window.fetch = async (input, options) => {
     const url = new URL(typeof input === 'string' ? input : input.url, location.href);
     const path = url.pathname;
+    if (test === 'parallel' && url.protocol === 'blob:') {
+      const signal = options?.signal || input.signal;
+      const ok = await new Promise(resolve => {
+        const gate = { signal, finish(value) { gate.finished = true; resolve(value); } };
+        window.audioGates.push(gate);
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+      });
+      if (!ok) return new Response(null, { status: 503 });
+    }
     if (!path.startsWith('/api/')) return native(input, options);
     const offset = Number(url.searchParams.get('offset'));
     const kind = url.searchParams.get('kind');
@@ -918,6 +993,12 @@ function installFixtures() {
       case '/api/user/playlists':
         return page([playlist('playlist-' + offset, 'Test')], 50, 51, offset ? 1 : 50);
       case '/api/playlist':
+        if (test === 'parallel') {
+          const tracks = Array.from({ length: 7 }, (_, index) => track(index + 1, index));
+          tracks.push(track(tracks[0].id, tracks.length));
+          return result({ ...playlist(url.searchParams.get('id'), document.title), tracks,
+            loadedItems: tracks.length, total: tracks.length });
+        }
         if (test === 'liked') return result({ id: 'favorite', title: 'Saved', creator: { id: 2 } });
         return result({ ...playlist('one-list', 'Mixed'), loadedItems: 100, total: 202, tracks: [track(7, 4)] });
       case '/api/playlist/items':
@@ -928,6 +1009,7 @@ function installFixtures() {
         window.removed = await input.text();
         return result({ message: 'conflict' }, 409);
       case '/api/tracks':
+        if (test === 'parallel') return result(url.searchParams.get('ids').split(',').map(id => track(Number(id))));
         if (test === 'offline') {
           window.detailRequests = true;
           return result([], 503);

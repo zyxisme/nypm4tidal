@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use futures::channel::oneshot;
 use futures::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
@@ -356,32 +357,22 @@ fn sync_task(ctx: &AppCtx, task_id: u64, persist: bool, f: impl FnOnce(&mut Down
     }
 }
 
-fn remove_running(song_id: i64) {
-    RUNNING.with(|map| {
-        map.borrow_mut().remove(&song_id);
-    });
-}
-
-/// Run one download to completion, mirroring state into `download_tasks`.
-/// Returns the error instead of toasting so batch callers can aggregate.
-pub async fn download_song(ctx: &AppCtx, song_id: i64) -> Result<(), DownloadError> {
+/// The scheduler owns the slot and controller until task cleanup finishes.
+async fn download_song(
+    ctx: &AppCtx,
+    song_id: i64,
+    abort: web_sys::AbortController,
+) -> DownloadOutcome {
     let tasks = ctx.download_tasks;
     let task_id = next_task_id();
     let owner = tab_id();
 
-    let abort = web_sys::AbortController::new()
-        .map_err(|_| DownloadError::Other("浏览器无法创建下载任务".into()))?;
-    // Reserve the song before the first await so two rapid clicks cannot
-    // replace one another's cancellation handle.
-    RUNNING.with(|map| map.borrow_mut().insert(song_id, abort.clone()));
     if has_download(song_id).await {
-        remove_running(song_id);
-        return Ok(());
+        return DownloadOutcome::Skipped;
     }
     let track_hint = lookup_meta(ctx, song_id, &abort.signal()).await;
     if abort.signal().aborted() {
-        remove_running(song_id);
-        return Err(DownloadError::Cancelled);
+        return DownloadOutcome::Cancelled;
     }
     let (name, artists) = track_hint
         .as_ref()
@@ -408,8 +399,7 @@ pub async fn download_song(ctx: &AppCtx, song_id: i64) -> Result<(), DownloadErr
     } else {
         result
     };
-    remove_running(song_id);
-    match &result {
+    match result {
         Ok(()) => {
             tasks.update(|list| {
                 if let Some(t) = list.iter_mut().find(|t| t.id == task_id) {
@@ -424,26 +414,26 @@ pub async fn download_song(ctx: &AppCtx, song_id: i64) -> Result<(), DownloadErr
             });
             COVER_MISS.with(|m| m.borrow_mut().clear());
             ctx.refresh_downloaded_ids();
+            DownloadOutcome::Downloaded
         }
         // A cancellation is not a failure to retry, so it leaves no task.
         Err(DownloadError::Cancelled) => {
             let _ = cache::remove_task(song_id).await;
             tasks.update(|list| list.retain(|t| t.id != task_id));
+            DownloadOutcome::Cancelled
         }
         Err(e) => {
-            // Keep the failed entry so the user can retry it from the
-            // downloads page; it stays in IDB across reloads.
-            tasks.update(|list| {
-                if let Some(t) = list.iter_mut().find(|t| t.id == task_id) {
-                    t.error = Some(e.to_string());
-                }
-            });
             let mut failed = initial;
             failed.error = Some(e.to_string());
             let _ = cache::put_task(&failed.to_persisted(&owner)).await;
+            tasks.update(|list| {
+                if let Some(t) = list.iter_mut().find(|t| t.id == task_id) {
+                    t.error = failed.error;
+                }
+            });
+            DownloadOutcome::Failed(e.to_string())
         }
     }
-    result
 }
 
 async fn perform_download(
@@ -632,55 +622,120 @@ pub fn audio_object_url_for(bytes: &[u8], format: &str) -> Option<String> {
     web_sys::Url::create_object_url_with_blob(&blob).ok()
 }
 
-/// Outcome of one download attempt, for batch summaries.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DownloadOutcome {
+#[derive(Debug, PartialEq)]
+enum DownloadOutcome {
     Downloaded,
     /// Already stored; nothing was done.
     Skipped,
-    /// The task was still owned by another tab.
     Busy,
+    Cancelled,
     Failed(String),
 }
 
-/// Register a new download in the shared task list and run it in background.
+pub struct QueuedDownload {
+    song_id: i64,
+    done: oneshot::Sender<DownloadOutcome>,
+}
+
+pub fn is_queued(ctx: &AppCtx, song_id: i64) -> bool {
+    ctx.download_queue
+        .with(|queue| queue.iter().any(|job| job.song_id == song_id))
+}
+
+pub fn queue_label(ctx: &AppCtx) -> String {
+    let count = ctx.download_queue.with(|q| q.len());
+    if count == 0 {
+        String::new()
+    } else {
+        format!(" · {count} 首排队中")
+    }
+}
+
+/// Raising the limit starts waiting jobs immediately. Lowering it lets the
+/// existing transfers finish without interrupting or restarting any of them.
+pub fn watch_concurrency(ctx: AppCtx) {
+    Effect::watch(
+        move || ctx.settings.with(|s| s.download_concurrency),
+        move |limit, previous, _| {
+            if previous.is_some_and(|old| limit > old) {
+                pump_queue(ctx);
+            }
+        },
+        false,
+    );
+}
+
+fn pump_queue(ctx: AppCtx) {
+    let limit = ctx
+        .settings
+        .with_untracked(|s| usize::from(s.download_concurrency));
+    let mut slots = RUNNING.with_borrow(|running| limit.saturating_sub(running.len()));
+    if slots == 0 || ctx.download_queue.with_untracked(|q| q.is_empty()) {
+        return;
+    }
+
+    ctx.download_queue.update(|queue| {
+        while slots > 0 {
+            let Some(QueuedDownload { song_id, done }) = queue.pop_front() else {
+                break;
+            };
+            let Ok(abort) = web_sys::AbortController::new() else {
+                let _ = done.send(DownloadOutcome::Failed("无法创建下载任务".into()));
+                continue;
+            };
+            slots -= 1;
+            // Reserve the song and its slot before the first asynchronous step.
+            RUNNING.with_borrow_mut(|running| running.insert(song_id, abort.clone()));
+            spawn_local(async move {
+                let outcome = download_song(&ctx, song_id, abort).await;
+                RUNNING.with_borrow_mut(|running| running.remove(&song_id));
+                let _ = done.send(outcome);
+                pump_queue(ctx);
+            });
+        }
+    });
+}
+
+/// Every entry point shares this tab's FIFO. Only dispatched jobs fetch data
+/// and get persisted; dropping a waiting job notifies its batch of cancellation.
+async fn download_many(ctx: &AppCtx, ids: &[i64]) -> Vec<DownloadOutcome> {
+    let mut outcomes = Vec::with_capacity(ids.len());
+    let mut waiting = Vec::new();
+    let mut busy: HashSet<_> = RUNNING.with_borrow(|running| running.keys().copied().collect());
+    ctx.download_queue.update(|queue| {
+        busy.extend(queue.iter().map(|job| job.song_id));
+        for &song_id in ids {
+            if ctx.is_downloaded(song_id) {
+                outcomes.push(DownloadOutcome::Skipped);
+            } else if !busy.insert(song_id) {
+                outcomes.push(DownloadOutcome::Busy);
+            } else {
+                let (done, result) = oneshot::channel();
+                queue.push_back(QueuedDownload { song_id, done });
+                waiting.push(result);
+            }
+        }
+    });
+    pump_queue(*ctx);
+    for result in waiting {
+        outcomes.push(result.await.unwrap_or(DownloadOutcome::Cancelled));
+    }
+    outcomes
+}
+
 pub fn start_download(ctx: &AppCtx, song_id: i64) {
     let ctx = *ctx;
     leptos::task::spawn_local(async move {
-        match run_download(&ctx, song_id).await {
-            DownloadOutcome::Downloaded => ctx.toast("歌曲已下载，可离线播放"),
-            DownloadOutcome::Failed(reason) => ctx.toast(format!("下载失败：{reason}")),
-            // Already downloaded / running: nothing to report for a single
-            // click.
+        match download_many(&ctx, &[song_id]).await.pop() {
+            Some(DownloadOutcome::Downloaded) => ctx.toast("歌曲已下载，可离线播放"),
+            Some(DownloadOutcome::Failed(reason)) => ctx.toast(format!("下载失败：{reason}")),
+            Some(DownloadOutcome::Busy) => ctx.toast("歌曲已在下载队列中"),
             _ => {}
         }
     });
 }
 
-/// Run one download unless it is already stored or running here. Does not
-/// toast; callers decide how to report.
-pub async fn run_download(ctx: &AppCtx, song_id: i64) -> DownloadOutcome {
-    // Only a task that is actually running blocks a new attempt; a failed
-    // entry for the same song must be retryable.
-    let running_here = ctx.download_tasks.with(|list| {
-        list.iter()
-            .any(|t| t.song_id == song_id && t.error.is_none())
-    });
-    if running_here || RUNNING.with(|m| m.borrow().contains_key(&song_id)) {
-        ctx.toast("该歌曲正在下载中");
-        return DownloadOutcome::Busy;
-    }
-    if ctx.is_downloaded(song_id) {
-        return DownloadOutcome::Skipped;
-    }
-    match download_song(ctx, song_id).await {
-        Ok(()) => DownloadOutcome::Downloaded,
-        Err(DownloadError::Cancelled) => DownloadOutcome::Busy,
-        Err(e) => DownloadOutcome::Failed(e.to_string()),
-    }
-}
-
-/// Abort a running download. The task entry is removed by `download_song`.
+/// Cancel only the selected job; completion of a running job frees its slot.
 pub fn cancel_download(ctx: &AppCtx, song_id: i64) {
     let ctx = *ctx;
     let controller = RUNNING.with(|map| map.borrow().get(&song_id).cloned());
@@ -689,7 +744,8 @@ pub fn cancel_download(ctx: &AppCtx, song_id: i64) {
             controller.abort();
         }
         None => {
-            // Not running in this tab: it is a persisted failed/paused task.
+            ctx.download_queue
+                .update(|queue| queue.retain(|job| job.song_id != song_id));
             leptos::task::spawn_local(async move {
                 let _ = cache::remove_task(song_id).await;
                 ctx.download_tasks
@@ -699,17 +755,9 @@ pub fn cancel_download(ctx: &AppCtx, song_id: i64) {
     }
 }
 
-/// Retry a failed download from the downloads page.
+/// A dispatched retry replaces the previous task in the same store.
 pub fn retry_download(ctx: &AppCtx, song_id: i64) {
-    let ctx = *ctx;
-    leptos::task::spawn_local(async move {
-        let _ = cache::remove_task(song_id).await;
-        match run_download(&ctx, song_id).await {
-            DownloadOutcome::Downloaded => ctx.toast("歌曲已下载，可离线播放"),
-            DownloadOutcome::Failed(e) => ctx.toast(format!("下载失败：{e}")),
-            _ => {}
-        }
-    });
+    start_download(ctx, song_id);
 }
 
 /// Outcome of the startup recovery pass.
@@ -776,29 +824,8 @@ pub async fn recover_tasks(ctx: &AppCtx) -> RecoverySummary {
     summary
 }
 
-/// Download many songs one after another. Songs already stored are skipped;
-/// each failure is collected. Returns per-song outcomes in input order.
-pub async fn download_many(
-    ctx: &AppCtx,
-    ids: &[i64],
-    mut on_one: impl FnMut(usize, usize, i64, &DownloadOutcome),
-) -> Vec<DownloadOutcome> {
-    let epoch = CLEAR_EPOCH.with(Cell::get);
-    let total = ids.len();
-    let mut outcomes = Vec::with_capacity(total);
-    for (index, id) in ids.iter().enumerate() {
-        if CLEAR_EPOCH.with(Cell::get) != epoch {
-            break;
-        }
-        let outcome = run_download(ctx, *id).await;
-        on_one(index + 1, total, *id, &outcome);
-        outcomes.push(outcome);
-    }
-    outcomes
-}
-
 /// Human summary for a batch download, e.g. `已下载 3 首，跳过 2 首，失败 1 首`.
-pub fn batch_summary(outcomes: &[DownloadOutcome]) -> String {
+fn batch_summary(outcomes: &[DownloadOutcome]) -> String {
     let downloaded = outcomes
         .iter()
         .filter(|o| **o == DownloadOutcome::Downloaded)
@@ -807,7 +834,12 @@ pub fn batch_summary(outcomes: &[DownloadOutcome]) -> String {
     // skipped either way; both must show up so the counts add up.
     let skipped = outcomes
         .iter()
-        .filter(|o| matches!(o, DownloadOutcome::Skipped | DownloadOutcome::Busy))
+        .filter(|o| {
+            matches!(
+                o,
+                DownloadOutcome::Skipped | DownloadOutcome::Busy | DownloadOutcome::Cancelled
+            )
+        })
         .count();
     let failed = outcomes
         .iter()
@@ -834,6 +866,8 @@ pub fn batch_summary(outcomes: &[DownloadOutcome]) -> String {
 pub fn remove_downloads(ctx: &AppCtx, song_ids: Vec<i64>) {
     let ctx = *ctx;
     leptos::task::spawn_local(async move {
+        ctx.download_queue
+            .update(|queue| queue.retain(|job| !song_ids.contains(&job.song_id)));
         RUNNING.with(|map| {
             let map = map.borrow();
             for id in &song_ids {
@@ -919,15 +953,13 @@ pub fn confirm_remove_download(name: &str) -> bool {
 pub fn clear_downloads(ctx: &AppCtx) {
     CLEAR_EPOCH.with(|v| v.set(v.get().wrapping_add(1)));
     let ctx = *ctx;
+    ctx.download_queue.update(|queue| queue.clear());
+    RUNNING.with_borrow(|running| {
+        for controller in running.values() {
+            controller.abort();
+        }
+    });
     leptos::task::spawn_local(async move {
-        // Stop every in-flight attempt before clearing the stores.  Otherwise
-        // a slow side-resource request could finish after `clear_all()` and
-        // repopulate the supposedly empty library.
-        RUNNING.with(|map| {
-            for controller in map.borrow().values() {
-                controller.abort();
-            }
-        });
         match cache::clear_all().await {
             Ok(()) => {
                 forget_all_local_images();
@@ -1108,6 +1140,7 @@ pub fn forget_all_local_images() {
 pub fn download_playlist(ctx: &AppCtx, playlist_id: &str) {
     let ctx = *ctx;
     let playlist_id = playlist_id.to_string();
+    let epoch = CLEAR_EPOCH.with(Cell::get);
     spawn_local(async move {
         let mut ids = match api::playlist_track_ids(&playlist_id).await {
             Ok(ids) => ids,
@@ -1116,19 +1149,14 @@ pub fn download_playlist(ctx: &AppCtx, playlist_id: &str) {
                 return;
             }
         };
-        ids.retain(|id| *id > 0);
-        ids.dedup();
-        if !confirm_batch(&ctx, &ids, "歌单").await {
-            return;
-        }
-        let outcomes = download_many(&ctx, &ids, |_, _, _, _| {}).await;
-        ctx.toast(batch_summary(&outcomes));
+        download_batch(&ctx, &mut ids, "歌单", epoch).await;
     });
 }
 
 /// [`download_playlist`] for an album.
 pub fn download_album(ctx: &AppCtx, album_id: i64) {
     let ctx = *ctx;
+    let epoch = CLEAR_EPOCH.with(Cell::get);
     spawn_local(async move {
         let album = match api::fetch_album(album_id).await {
             Ok(album) => album,
@@ -1138,13 +1166,23 @@ pub fn download_album(ctx: &AppCtx, album_id: i64) {
             }
         };
         let mut ids: Vec<i64> = album.songs.iter().map(|t| t.id).collect();
-        ids.retain(|id| *id > 0);
-        if !confirm_batch(&ctx, &ids, "专辑").await {
-            return;
-        }
-        let outcomes = download_many(&ctx, &ids, |_, _, _, _| {}).await;
-        ctx.toast(batch_summary(&outcomes));
+        download_batch(&ctx, &mut ids, "专辑", epoch).await;
     });
+}
+
+async fn download_batch(ctx: &AppCtx, ids: &mut Vec<i64>, kind: &str, epoch: u64) {
+    let mut seen = HashSet::new();
+    ids.retain(|id| *id > 0 && seen.insert(*id));
+    if CLEAR_EPOCH.with(Cell::get) != epoch
+        || !confirm_batch(ctx, ids, kind).await
+        || CLEAR_EPOCH.with(Cell::get) != epoch
+    {
+        return;
+    }
+    let outcomes = download_many(ctx, ids).await;
+    if CLEAR_EPOCH.with(Cell::get) == epoch {
+        ctx.toast(batch_summary(&outcomes));
+    }
 }
 
 /// Ask before queuing a batch. Returns false when there is nothing new.

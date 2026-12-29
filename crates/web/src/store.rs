@@ -251,6 +251,7 @@ pub struct AppCtx {
     pub explore_categories: RwSignal<Vec<PlaylistCategory>>,
     /// Songs currently being downloaded (progress for the settings manager).
     pub download_tasks: RwSignal<Vec<crate::downloads::DownloadTask>>,
+    pub download_queue: RwSignal<std::collections::VecDeque<crate::downloads::QueuedDownload>>,
     /// IDs of fully downloaded songs, mirrored from IndexedDB at startup.
     pub downloaded_ids: RwSignal<Vec<i64>>,
 }
@@ -282,6 +283,7 @@ impl AppCtx {
             reload_bump: RwSignal::new(0),
             explore_categories: RwSignal::new(static_categories()),
             download_tasks: RwSignal::new(Vec::new()),
+            download_queue: RwSignal::new(Default::default()),
             downloaded_ids: RwSignal::new(Vec::new()),
         }
     }

@@ -74,9 +74,9 @@ fn TaskRow(ctx: AppCtx, task: downloads::DownloadTask) -> impl IntoView {
 #[component]
 fn TasksSection(ctx: AppCtx) -> impl IntoView {
     view! {
-        <Show when=move || !ctx.download_tasks.with(Vec::is_empty)>
+        <Show when=move || !ctx.download_tasks.with(Vec::is_empty) || ctx.download_queue.with(|q| !q.is_empty())>
             <div class="downloads-tasks">
-                <h2 class="section-title">"正在下载"</h2>
+                <h2 class="section-title">"正在下载"{move || downloads::queue_label(&ctx)}</h2>
                 {move || {
                     ctx.download_tasks
                         .get()

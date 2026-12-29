@@ -146,6 +146,8 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
         ("settings", json!({"volume":2})),
         ("settings", json!({"appearance":"text-color"})),
         ("settings", json!({"musicQuality":"unknown"})),
+        ("settings", json!({"downloadConcurrency":0})),
+        ("settings", json!({"downloadConcurrency":6})),
         ("settings", json!({"cacheEnabled":"false"})),
         ("settings", json!({"lyricSource":"unknown"})),
         ("player", json!({"list":[7], "index":2})),

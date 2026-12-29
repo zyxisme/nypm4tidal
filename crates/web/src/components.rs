@@ -1724,11 +1724,14 @@ pub fn DownloadButton(ctx: AppCtx, song_id: i64) -> impl IntoView {
             .into_iter()
             .find(|t| t.song_id == song_id)
     });
+    let queued = Memo::new(move |_| crate::downloads::is_queued(&ctx, song_id));
     let click = move |_| {
         if downloaded.get_untracked() {
             if crate::downloads::confirm_remove_download("") {
                 crate::downloads::remove_download(&ctx, song_id);
             }
+        } else if queued.get_untracked() {
+            crate::downloads::cancel_download(&ctx, song_id);
         } else if task.with(|t| t.as_ref().is_some_and(|t| t.error.is_some())) {
             crate::downloads::retry_download(&ctx, song_id);
         } else if task.with(|t| t.is_none()) {
@@ -1742,6 +1745,7 @@ pub fn DownloadButton(ctx: AppCtx, song_id: i64) -> impl IntoView {
                 class:active=move || downloaded.get()
                 title=move || match (downloaded.get(), task.get()) {
                     (true, _) => "已下载（点击删除）".to_string(),
+                (false, _) if queued.get() => "排队中，点击取消".to_string(),
                     (false, Some(t)) => match &t.error {
                         Some(error) => format!("{error}，点击重试"),
                         None => t.progress_text(),
@@ -1755,7 +1759,7 @@ pub fn DownloadButton(ctx: AppCtx, song_id: i64) -> impl IntoView {
                     fallback=move || {
                         view! {
                             <Show
-                                when=move || task.with(|t| t.as_ref().is_some_and(|t| t.error.is_none()))
+                                when=move || queued.get() || task.with(|t| t.as_ref().is_some_and(|t| t.error.is_none()))
                                 fallback=|| view! { <Icon name="download" /> }
                             >
                                 <span class="dl-ring"></span>
