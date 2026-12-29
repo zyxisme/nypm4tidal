@@ -104,4 +104,4 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ### 最近一次工作
 
-2026-12-30：排查播放列表结束后黑屏。修复进度刷新导致的控件反复重建和内存增长，队列自然结束时同步暂停状态并保留可重播音源。项目检查、前端构建、HTTP 冒烟和 Chrome 99 的 fixtures、settings 均通过；有窗口原生全屏未复现黑屏，尚不能确认原始现象的根因。本次改动已完成本地提交并核实范围。
+2026-12-30：准备发布播放队列结束修复 v0.2.13。已同步 workspace/Cargo.lock 版本和发布说明；`cargo metadata --offline`、`cargo xtask check`、`cargo xtask web`、原生构建及 WASM `-D warnings` 均通过。发布提交、标签和远端工作流仍待完成；原始黑屏未在本机复现，不能宣称根因已确认。
