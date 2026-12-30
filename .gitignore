@@ -25,3 +25,4 @@ docs/reference/
 /.cargo-target/
 /.codex/
 TidalWatch-*.apk
+/dist/*.apk

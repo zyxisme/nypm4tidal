@@ -45,6 +45,8 @@ chmod +x nypm4tidal-linux-x86_64
 
 ### 路由器蓝牙播放
 
+Release 另附 ImmortalWrt 25.12.3 树莓派 4（bcm27xx/bcm2711，aarch64_cortex-a72）的 LuCI APK，同样纳入校验清单。它不是安卓应用，也不是其他架构的通用包。安装及其他目标的编译方式见下方代理文档。
+
 默认在浏览器播放。安装并配置 [ImmortalWrt LuCI 播放代理](luci-app-nypm4tidal/README.md) 后，可在「设置 → 播放设备」选择代理。音乐由路由器上的 MPD 经 PulseAudio 输出到已连接的蓝牙音响，网页负责选曲和控制。仅支持在线单文件音源，已下载页面仍在浏览器本地播放。
 
 ### 离线播放

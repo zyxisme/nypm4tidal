@@ -46,6 +46,8 @@
 - 默认使用浏览器播放。网页控制密钥只保存在页面内存并与代理地址绑定，禁止写入共享偏好和本地缓存。切换目标应停用旧输出，不让过期轮询覆盖当前曲目；缺少代理配置不能静默改用浏览器。已下载页面的本地播放不走代理。
 - `shared::media_url` 返回相对路径，转发要保留服务基路径、原始查询及范围请求；代理只接收单文件，不拼接 DASH。MPD 回连地址与浏览器控制地址用途不同。主仓库校验不覆盖独立 crate，修改代理后在软件包目录执行 `cargo build --locked --manifest-path proxy/Cargo.toml` 和 `python3 tests/smoke.py`，使用默认独立目标目录。修改播放目标时另跑 Chromium 99 的 fixtures 和 settings 模式。模拟检查不等于蓝牙实机验收。
 
+- 发布包使用 ImmortalWrt 25.12.3 的树莓派 4 SDK（bcm27xx/bcm2711，aarch64_cortex-a72），通用软件包不能写死架构。复现时把临时目录、Rust 缓存和可选的 `LUCI_DOWNLOAD_DIR` 放在独立数据卷；准备工作流列出的宿主依赖、Python 3.11+ 和 `aarch64-unknown-linux-musl` Rust 目标，运行 `bash scripts/build-luci.sh`。切换 SDK 时同步核对 SDK 的 sha256sums、基础源修订、feeds.buildinfo、三个归档摘要、架构检查和文档。使用 SDK 的 Rust 规则与链接器、预装 Rust 目标和工具链库清单，不编译整套运行依赖；仅发布通过元数据、依赖、ELF 及内容检查的本包 APK，不能把同目录的其他包一起上传。
+
 ## 构建与校验
 
 工具链见 `rust-toolchain.toml`。`wasm-bindgen-cli` 需与 `Cargo.lock` 一致（0.2.130）。使用 Binaryen 120 和 esbuild 0.25.5；旧版 Binaryen 可能破坏 `__wbindgen_externrefs` 表。Linux 静态版还需 musl 工具链。
@@ -99,11 +101,11 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ## 发布
 
-`.github/workflows/release.yml` 对主分支和 PR 构建前端并运行 `cargo xtask check`。发布时复用同一份前端，构建 Linux musl 和 Windows MSVC 的 x86_64、arm64 产物。四个程序都要通过 HTTP 冒烟测试和版本检查，Linux 另检查静态链接、HTTPS 和 HTTP/2。发布附件包括 `SHA256SUMS.txt`。
+`.github/workflows/release.yml` 对主分支和 PR 构建前端并运行 `cargo xtask check`。发布时复用同一份前端，构建 Linux musl 和 Windows MSVC 的 x86_64、arm64 产物。四个程序都要通过 HTTP 冒烟测试和版本检查，Linux 另检查静态链接、HTTPS 和 HTTP/2。发布附件还包括一个 LuCI APK 及覆盖五件产物的 `SHA256SUMS.txt`。发布须等待主校验、四平台构建和代理任务全部成功。
 
 发布前额外运行 `cargo rustc --locked --release -p web --target wasm32-unknown-unknown -- -D warnings`，检查发布模式下的未使用代码。仅本地默认构建成功不能排除 CI 将警告视为错误。
 
-1. 更新 `Cargo.toml` 中的 workspace 版本，同步 `Cargo.lock` 中所有继承版本的包（v0.2.14 为 `nypm4tidal`、`shared`、`tidal-api`、`web`、`xtask`）。依赖已缓存时可运行 `cargo metadata --offline --format-version 1 >/dev/null`，检查差异不包含无关依赖升级，再运行带 `--locked` 的构建。可在 `.github/releases/vX.Y.Z.md` 编写说明，缺省时由 GitHub 生成。升级 wasm-bindgen 或 Binaryen 时同步更新工作流中的下载校验值。
+1. 更新 `Cargo.toml` 中的 workspace 版本，同步 `Cargo.lock` 中所有继承版本的包（v0.2.15 为 `nypm4tidal`、`shared`、`tidal-api`、`web`、`xtask`）。依赖已缓存时可运行 `cargo metadata --offline --format-version 1 >/dev/null`，检查差异不包含无关依赖升级，再运行带 `--locked` 的构建。同时更新 `luci-app-nypm4tidal/Makefile` 的 `PKG_VERSION` 及独立 `proxy/Cargo.toml`、`proxy/Cargo.lock`，不要把代理加入主工作区。可在 `.github/releases/vX.Y.Z.md` 编写说明，缺省时由 GitHub 生成。升级 wasm-bindgen 或 Binaryen 时同步更新工作流中的下载校验值。
 2. 推送与 workspace 匹配的 `vX.Y.Z` 标签，或在 Actions 中手动运行 Release，留空标签时自动使用 workspace 版本。已有标签必须指向当前构建的提交。工作流不会覆盖已发布的版本。
 3. 核对 Release 附件、校验值以及 `nypm4tidal --version` 和 `/api/health`。本地版本由 `crates/server/build.rs` 依次从 `NYPMTIDAL_VERSION`、匹配 `v*` 的 Git 标签与 workspace 版本解析。
 
@@ -115,4 +117,4 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ### 最近一次工作
 
-2026-12-30（UTC）：已完成 LuCI 播放代理开发及本机模拟验证。新任务是发布更新并让 Release 自动编译、附带 LuCI APK。已核对主分支、本地已有版本标签与发布流程，尚未修改工作流、更新版本、推送或发布。代理是独立软件包，不能用单独的可执行文件替代 APK。
+2026-12-30（UTC）：同步 0.2.15 主程序和独立代理版本，新增 LuCI APK 自动打包、发布门禁与安装说明。主项目检查、Linux 静态版和独立代理测试通过；真实 SDK 产出已解包，AArch64 用户态模拟测试通过，未验证路由器实机和蓝牙出声。远端状态以发布记录为准。
