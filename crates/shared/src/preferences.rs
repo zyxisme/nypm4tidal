@@ -1,5 +1,5 @@
 //! Instance-wide preferences and the last playback queue. Audio stays in the browser.
-use crate::Track;
+use crate::{LyricSource, Track, lyrics::LyricPriority};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -127,6 +127,26 @@ pub enum DownloadSort {
 
 pub const MAX_DOWNLOAD_CONCURRENCY: u8 = 5;
 
+// 旧设置只有一个来源；保留首选，其余来源按默认顺序补齐。
+fn lyric_priority<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LyricPriority, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Preference {
+        Order(LyricPriority),
+        Legacy(LyricSource),
+    }
+    Ok(match Preference::deserialize(d)? {
+        Preference::Order(order) => order,
+        Preference::Legacy(source) => {
+            let mut order = LyricSource::PROVIDERS;
+            if let Some(i) = order.iter().position(|s| *s == source) {
+                order[..=i].rotate_right(1);
+            }
+            order
+        }
+    })
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
@@ -140,7 +160,8 @@ pub struct Settings {
     /// Per-tab limit shared by individual downloads, retries and batches.
     pub download_concurrency: u8,
     pub lyric_font_size: u32,
-    pub lyric_source: crate::LyricSource,
+    #[serde(alias = "lyricSource", deserialize_with = "lyric_priority")]
+    pub lyric_source_priority: LyricPriority,
     pub show_lyrics: bool,
     pub show_lyrics_translation: bool,
     pub show_lyrics_romaji: bool,
@@ -171,7 +192,7 @@ impl Default for Settings {
             download_quality: "high".into(),
             download_concurrency: 3,
             lyric_font_size: 28,
-            lyric_source: crate::LyricSource::Auto,
+            lyric_source_priority: LyricSource::PROVIDERS,
             show_lyrics: true,
             show_lyrics_translation: true,
             show_lyrics_romaji: true,
@@ -212,6 +233,9 @@ impl Settings {
                 self.lyrics_background.as_str(),
                 "on" | "off" | "blur" | "dynamic"
             )
+            && LyricSource::PROVIDERS
+                .iter()
+                .all(|s| self.lyric_source_priority.contains(s))
             && matches!(self.lyric_font_size, 16 | 22 | 28 | 36)
             && (0.0..=1.0).contains(&self.volume)
             && (0.0..=1.0).contains(&self.volume_before_mute)

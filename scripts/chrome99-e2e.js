@@ -251,7 +251,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await shot('04-playing');
 
   if (loggedIn) {
-    await evaluate(`document.querySelector('.player .lyrics-button')?.click()`);
+    await evaluate(`document.querySelector('.player .expand-player')?.click()`);
     await sleep(1500);
     const lyrics = await evaluate(`({
       hidden: document.querySelector('.lyrics-page')?.classList.contains('lyrics-hidden'),

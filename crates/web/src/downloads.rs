@@ -538,10 +538,11 @@ async fn perform_download(
         track,
         album_info,
     };
+    let mut has_lyrics = false;
     for version in versions {
-        lyrics.insert(version);
+        has_lyrics |= lyrics.insert(version);
     }
-    let saved = lyrics.get(shared::LyricSource::Auto).map(|_| &lyrics);
+    let saved = has_lyrics.then_some(&lyrics);
     if let Err(e) = cache::put_download(&audio, &meta, saved, Some(&signal)).await {
         return Err(DownloadError::Other(format!("写入下载缓存失败：{e}")));
     }
@@ -1077,32 +1078,45 @@ pub fn backfill_lyrics(ctx: AppCtx, ids: Vec<i64>) {
     });
 }
 
-/// A manual choice must never silently substitute another provider.
+/// 按来源逐一查找。优先本地时，同一来源命中缓存便无需联网；离线只查本地。
 pub async fn playback_lyrics(
     id: i64,
-    source: shared::LyricSource,
+    priority: shared::lyrics::LyricPriority,
     use_cache: bool,
-) -> Result<shared::LyricPayload, String> {
-    use shared::LyricSource::Auto;
-    let mut fallback = None;
-    if use_cache
-        && let Ok(Some(lyrics)) = cache::get_lyric(id).await
-        && let Some(saved) = lyrics.get(source)
-    {
-        if source != Auto
-            || lyrics.missing().next().is_none()
-            || (saved.tlyric.is_some() && saved.romalrc.is_some())
-            || !window().navigator().on_line()
-        {
-            return Ok(saved.clone());
+    cancel: &AbortSignal,
+) -> Result<shared::LyricPayload, ()> {
+    let saved = if use_cache {
+        cache::get_lyric(id).await.ok().flatten()
+    } else {
+        None
+    };
+    let mut failed = false;
+    for source in priority {
+        if cancel.aborted() {
+            return Err(());
         }
-        fallback = Some(saved.clone());
+        if let Some(payload) = saved.as_ref().and_then(|lyrics| lyrics.get(source)) {
+            return Ok(payload.clone());
+        }
+        if !window().navigator().on_line() {
+            continue;
+        }
+        let reply = network_stage(cancel, EXTRAS_MS, async |signal, _| {
+            api::fetch_lyric_full_with_signal(id, source, Some(signal)).await
+        })
+        .await;
+        match reply {
+            Ok(Ok(payload)) if payload.source == Some(source) && payload.has_lyrics() => {
+                return Ok(payload);
+            }
+            Ok(Ok(_)) => {}
+            _ => failed = true,
+        }
     }
-    match api::fetch_lyric_full(id, source).await {
-        Ok(payload) if payload.lrc.is_some() => Ok(fallback
-            .filter(|saved| saved.rank() >= payload.rank())
-            .unwrap_or(payload)),
-        other => fallback.map(Ok).unwrap_or(other),
+    if failed {
+        Err(())
+    } else {
+        Ok(shared::LyricPayload::default())
     }
 }
 

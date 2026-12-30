@@ -38,7 +38,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     await evaluate(`localStorage.setItem('${cacheKey}', JSON.stringify({appearance:'dark', volume:2}))`);
     await evaluate(`localStorage.setItem('nypm4tidal.settings', JSON.stringify({
       themeColor:'ocean', lang:'tr', lyricsBackground:'blur', musicQuality:'hires', volume:1,
-      downloadQuality:'obsolete', retiredOption:true, showLyricsTranslation:false
+      downloadQuality:'obsolete', retiredOption:true, showLyricsTranslation:false, lyricSource:'qq'
     }));
     localStorage.setItem('nypm4tidal.player', JSON.stringify({
       current:{id:7,title:'Test 7',duration:10}, list:[7,7,9], index:1, repeat_mode:'One',
@@ -62,7 +62,12 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     })()`);
     await select('dark', 'dark');
     await select('dynamic', 'dynamic');
-    await select('netease', 'netease');
+    expect(await evaluate(priorityOrder + " === 'qq,tidal,netease,lrclib'"), 'legacy source moves to the front');
+    await moveFirst(evaluate, 'netease');
+    expect(await evaluate(priorityOrder + " === 'netease,qq,tidal,lrclib'"), 'raise a source without dropping others');
+    await evaluate("document.querySelector('.lyric-priority .move-down').click()");
+    expect(await evaluate(priorityOrder + " === 'qq,netease,tidal,lrclib'"), 'lower a source');
+    await moveFirst(evaluate, 'netease');
     await select('36', '36');
     await evaluate(`(() => {
       const download = [...document.querySelectorAll('.settings-page select')].filter(el => el.querySelector('option[value=lossless]'))[1];
@@ -79,6 +84,13 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
       el.dispatchEvent(new Event('input',{bubbles:true}));
     })()`);
     await evaluate("document.querySelector('.player [title=静音]').click()");
+    await evaluate("document.querySelector('.player .expand-player').click()");
+    await wait(lyricSwitch(), 'the only visibility switch is beside the playback buttons');
+    await evaluate("document.querySelector('.toggle-lyrics').click()");
+    await wait("!!document.querySelector('.lyrics-page.cover-only')", 'hide lyrics before reload');
+    await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
+    await wait(read + ".then(({settings:s})=>!s.showLyrics && s.lyricSourcePriority.join() === 'netease,qq,tidal,lrclib')",
+      'visibility and full priority order persist together');
     await wait(read + ".then(({settings:s,player:p})=>s.downloadConcurrency===2 && s.appearance==='dark' && s.lyricsBackground==='dynamic' && s.volume===0 && s.volumeBeforeMute===0.47 && p.index===1 && p.time===3.5)", 'server retains rapid edits and migrated progress');
     await evaluate("localStorage.setItem('nypm4tidal.settings', JSON.stringify({appearance:'light'}))");
     await goto('/settings?case=preferences', 700);
@@ -89,12 +101,12 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
       document.querySelector('.settings-page option[value=ocean]')?.selected &&
       document.querySelector('.settings-page option[value=tr]')?.selected &&
       ${volume}?.value === '0'`, 'empty browser restores appearance, language, lyrics and mute');
-    expect(await evaluate(`document.querySelector('.settings-page .lyric-source')?.value === 'netease' &&
-      [...document.querySelectorAll('.settings-page select:not(.lyric-source)')].map(e=>e.value).join() === 'tr,dark,ocean,hires,dynamic,36,lossless,2' &&
-      document.querySelector('#show-lyrics')?.checked === false &&
+    expect(await evaluate(`${priorityOrder} === 'netease,qq,tidal,lrclib' &&
+      [...document.querySelectorAll('.settings-page select')].map(e=>e.value).join() === 'tr,dark,ocean,hires,dynamic,36,lossless,2' &&
+      !document.querySelector('#show-lyrics, .settings-page .toggle-lyrics, .settings-page .lyric-source') &&
       document.querySelector('#show-lyrics-translation')?.checked && !document.querySelector('#show-lyrics-romaji')?.checked &&
-      [...document.querySelectorAll('.settings-page input[type=checkbox]:not(#show-lyrics):not(#show-lyrics-translation):not(#show-lyrics-romaji)')].map(e=>Number(e.checked)).join() === '1,1,1,1,0'`), 'all settings controls match their saved values');
-    await evaluate("document.querySelector('.player .lyrics-button').click()");
+      [...document.querySelectorAll('.settings-page input[type=checkbox]:not(#show-lyrics-translation):not(#show-lyrics-romaji)')].map(e=>Number(e.checked)).join() === '1,1,1,1,0'`), 'all settings controls match their saved values');
+    await evaluate("document.querySelector('.player .expand-player').click()");
     await wait("!!document.querySelector('.lyrics-page.cover-only') && !window.lyricRequests", 'hidden lyrics skip lookup even with a restored paused track');
     await evaluate("document.querySelector('.lyrics-page .toggle-lyrics').click()");
     await wait("document.querySelector('#lyric-line-0')?.textContent.includes('时钟') && !document.querySelector('#lyric-line-0 .romaji') && !playbackRequests", 'show lyrics on paused track using restored source and switches');
@@ -140,9 +152,9 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     await select('dark', 'text-light');
     await wait(textMode(white, black), 'text-only light removes artwork, animated progress and lyrics backgrounds');
     expect(await evaluate("document.querySelector('.player .play').innerText === '播放' && document.querySelector('nav .account-menu').innerText === '菜单'"), 'player and account controls have readable labels');
-    await evaluate("document.querySelector('.player .lyrics-button').click()");
+    await evaluate("document.querySelector('.player .expand-player').click()");
     await wait("document.querySelector('#lyric-line-0')?.textContent.includes('时钟') && " + textMode(white, black), 'lyrics remain readable without the cover');
-    await wait(lyricsToolbar(4), 'text-only fullscreen button does not cover the lyrics controls');
+    await wait(lyricSwitch(), 'the switch is reachable in text-only mode');
     await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
     await select('dark', 'text-dark');
     await wait(read + ".then(({settings:s})=>s.appearance==='text-dark' && s.themeColor==='forest' && s.lyricsBackground==='dynamic' && s.nyancatStyle)", 'text appearance saves without overwriting graphics preferences');
@@ -187,6 +199,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     await goto('/settings?case=preferences', 850);
     const theme = value => `document.querySelector('.settings-page option[value="${value}"]')?.selected &&
       document.body.dataset.theme === '${value}' && ${cached}?.appearance === '${value}'`;
+    await wait(priorityOrder + " === 'netease,qq,tidal,lrclib'", 'offline settings restore the full source order');
     await wait(theme('dark'), 'offline startup restores the cached theme');
     await select('dark', 'light');
     await wait(theme('light') + ' && settingsWrites === 0', 'offline change updates only local preferences');
@@ -270,8 +283,8 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   const row = rows + '[1]';
   const menu = "Array.from(document.querySelectorAll('.menu .item'))";
   const action = label => menu + ".find(e => e.textContent === '" + label + "')";
-  const context = async () => {
-    await evaluate(row + ".dispatchEvent(new MouseEvent('contextmenu', {bubbles:true}))");
+  const context = async (target = row) => {
+    await evaluate(target + ".dispatchEvent(new MouseEvent('contextmenu', {bubbles:true}))");
     await wait("!!document.querySelector('.menu .item')", 'context menu opened');
   };
   await context();
@@ -311,11 +324,12 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     expect(fit.ok, 'navigation, playlist and player controls fit and remain clickable at ' + width);
   }
   await send('Emulation.clearDeviceMetricsOverride');
-  await evaluate("document.querySelector('.player .lyrics-button').click()");
+  await evaluate("window.lyricScenario = 'missing-first'; document.querySelector('.player .expand-player').click()");
   const first = "document.querySelector('.lyrics-page:not(.lyrics-hidden) #lyric-line-0')";
   await wait(first + "?.textContent.includes('時計')", 'open lyrics from player');
   await wait(first + "?.textContent.includes('时钟') && " + first + ".textContent.includes('tokei')", 'translation and reading match their timestamps, including reordered lines');
-  expect(await evaluate("document.querySelector('.lyrics-page .lyric-source').selectedOptions[0].textContent.includes('网易云')"), 'automatic mode names the actual provider');
+  expect(await evaluate("lyricSources.join() === 'tidal,netease'"), 'stop at the first provider with usable lyrics');
+  await wait(lyricSwitch(), 'only the inline lyrics switch remains');
   const centered = `(() => {
     const box = document.querySelector('#lyrics-container').getBoundingClientRect();
     const line = document.querySelector('#lyrics-container .highlight')?.getBoundingClientRect();
@@ -326,7 +340,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   const reopenLyrics = async () => {
     await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
     await wait("document.querySelector('.lyrics-page.lyrics-hidden')?.getBoundingClientRect().top >= innerHeight - 1", 'lyrics page fully closed');
-    await evaluate("document.querySelector('.player .lyrics-button').click()");
+    await evaluate("document.querySelector('.player .expand-player').click()");
     await wait("Math.abs(document.querySelector('.lyrics-page').getBoundingClientRect().top) < 1", 'lyrics page fully reopened');
   };
   const visibleLine = `(() => {
@@ -337,50 +351,65 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   })()`;
   await reopenLyrics();
   await wait(visibleLine + ' && ' + centered, 'same track reopens with a visible centered lyric');
-  expect(await evaluate('lyricRequests === 1'), 'reopening a successful lookup reuses the lyrics');
-  expect(await evaluate(styledSelect('.lyric-toolbar select')), 'lyrics source has dropdown styling');
+  expect(await evaluate('lyricRequests === 2'), 'successful result reused on reopen');
   for (const width of [768, 320]) {
     await viewport(send, width);
-    await wait(lyricsToolbar(4), 'lyrics controls are clickable above lyrics at ' + width);
+    await wait(lyricSwitch(), 'media controls and switch are clickable at ' + width);
   }
   await evaluate("document.querySelector('.lyrics-page .toggle-lyrics')?.click()");
   await wait("document.querySelector('.lyrics-page .right-side').offsetWidth === 0 && document.querySelector('.lyrics-page .left-side').offsetWidth > 0", 'hide lyrics to show cover and controls', 1500);
-  expect(await evaluate(lyricsToolbar(1)), 'show lyrics toggle remains clickable in cover mode');
+  expect(await evaluate(lyricSwitch()), 'can restore lyrics even when the lyric column is hidden');
   expect(await evaluate(`[...document.querySelectorAll('.lyrics-page .left-side img, .lyrics-page .left-side button')].every(el => {
     const r = el.getBoundingClientRect();
     return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
   })`), 'cover mode keeps artwork and controls on screen in portrait');
   await viewport(send, 768);
   await evaluate("document.querySelector('.lyrics-page .toggle-lyrics').click()");
-  await wait("document.querySelector('.lyrics-page .right-side').offsetWidth > 0 && lyricRequests === 1", 'restore lyrics without losing data or fetching twice');
+  await wait("document.querySelector('.lyrics-page .right-side').offsetWidth > 0 && lyricRequests === 2", 'restore lyrics without losing data or fetching twice');
   await send('Emulation.clearDeviceMetricsOverride');
-  const toggle = name => evaluate("document.querySelector('.lyrics-page ." + name + "').click()");
-  await toggle('toggle-translation');
+  const openLyricSettings = async () => {
+    await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
+    await evaluate("if (location.pathname !== '/settings') { history.pushState(null, '', '/settings'); dispatchEvent(new PopStateEvent('popstate')); }");
+    await wait("!!document.querySelector('.lyric-priority')", 'lyric preferences in settings');
+  };
+  const expand = () => evaluate("document.querySelector('.player .expand-player').click()");
+  await openLyricSettings();
+  await evaluate("document.querySelector('#show-lyrics-translation').click()");
+  await expand();
   await wait("!" + first + ".textContent.includes('时钟') && " + first + ".textContent.includes('tokei')", 'hide translation independently');
-  await toggle('toggle-romaji');
+  await openLyricSettings();
+  await evaluate("document.querySelector('#show-lyrics-romaji').click()");
+  await expand();
   await wait(first + ".textContent === '時計です'", 'original lyrics only');
   await wait(centered, 'active lyric re-centered after hiding translation and reading');
   expect(await evaluate("progressInput?.isConnected"), 'playback and lyric updates keep the seek slider mounted');
-  await toggle('toggle-translation');
-  await toggle('toggle-romaji');
-  const source = value => evaluate(`(() => {
-    const el = document.querySelector('.lyrics-page .lyric-source');
-    el.value = '${value}';
-    el.dispatchEvent(new Event('change', {bubbles:true}));
-  })()`);
-  await source('qq');
+  expect(await evaluate('lyricRequests === 2'), 'display preferences do not re-fetch lyrics');
+  await openLyricSettings();
+  await evaluate("document.querySelector('#show-lyrics-translation').click(); document.querySelector('#show-lyrics-romaji').click()");
+  await moveFirst(evaluate, 'qq');
+  await evaluate("window.lyricScenario = ''; window.lyricSources = []");
+  await expand();
   await wait("!!window.releaseLyrics", 'slow source request started');
-  await source('tidal');
+  await openLyricSettings();
+  await wait("window.pendingLyricSignal?.aborted", 'closing the page cancels pending failover');
+  await moveFirst(evaluate, 'tidal');
+  await expand();
   await wait(first + "?.textContent === 'Original only'", 'switch to TIDAL without stale translation or reading');
   await evaluate("releaseLyrics()");
   await sleep(200);
   expect(await evaluate(first + "?.textContent === 'Original only'"), 'late provider response cannot overwrite current selection');
-  await source('lrclib');
+  expect(await evaluate("lyricSources.join() === 'qq,tidal'"), 'do not continue a stale chain or replace valid plain lyrics');
+  await openLyricSettings();
+  await moveFirst(evaluate, 'lrclib');
+  await evaluate("window.lyricScenario = 'empty'; window.lyricSources = []");
+  await expand();
   await wait("!!document.querySelector('.lyrics-page .lyrics-empty') && !" + first, 'a missing manual match never substitutes another provider');
-  await evaluate('window.lyricMatchAvailable = true');
+  expect(await evaluate("lyricSources.join() === 'lrclib,tidal,qq,netease'"), 'empty responses exhaust providers once in order');
+  await evaluate("window.lyricScenario = 'mixed'; window.lyricSources = []");
   await reopenLyrics();
-  await wait(visibleLine, 'an empty lookup can recover on the next open');
-  await source('netease');
+  await wait(visibleLine, 'reopen retries after all sources were empty');
+  expect(await evaluate("lyricSources.join() === 'lrclib,tidal,qq,netease'"), 'skip unavailable, invalid and failed providers');
+  await evaluate("window.lyricScenario = ''");
   await wait(first + "?.textContent.includes('tokei') && playbackRequests === 1", 'changing lyrics provider leaves audio playing');
   await checkQueueEnd({ evaluate, wait, expect });
   await evaluate("document.querySelector('.lyrics-page .close-button button').click()");
@@ -389,8 +418,10 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await wait("savedPlayer.shuffled_list.slice().sort().join(',') === '7,7,9'", 'shuffle preserves repeats');
   // Interrupt an actual download after the audio arrives, then abort another
   // transaction after its first successful request. Neither may leave a song.
+  await evaluate("history.back()");
+  await wait(rows + ".length > 0", 'return from settings to the playlist');
   const download = async () => {
-    await context();
+    await context(rows + "[0]");
     await evaluate(action('下载') + '.click()');
   };
   const stores = '(' + downloadState.toString() + ')()';
@@ -451,7 +482,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await checkDownloads({ send, evaluate, wait, expect });
   await wait("document.querySelector('.player .play use')?.getAttribute('href')?.includes('pause')", 'offline playback starts from IndexedDB');
   expect(await evaluate('!playbackRequests'), 'offline playback uses no playback API');
-  await evaluate("document.querySelector('.player .lyrics-button').click()");
+  await evaluate("document.querySelector('.player .expand-player').click()");
   await wait(first + "?.textContent.includes('駅') && " + first + ".textContent.includes('车站') && " + first + ".textContent.includes('eki')", 'untimed lyrics with translation and reading work offline');
   expect(await evaluate("!document.querySelector('.lyrics-page .highlight')"), 'plain text has no invented playback time');
   await wait(`(() => {
@@ -469,11 +500,13 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await evaluate("document.querySelector('.player [title=下一首]').click()");
   await wait("savedPlayer.current?.id === 10", 'offline queue advances before reopening saved lyrics');
   await evaluate("document.querySelector('.player [title=下一首]').click()");
-  await evaluate("document.querySelector('.player .lyrics-button').click()");
+  await evaluate("document.querySelector('.player .expand-player').click()");
   await wait("savedPlayer.current?.id === 7 && document.querySelector('#lyric-line-0')?.textContent.includes('时钟')", 'saved downloads retain extra lyrics after going offline');
-  await source('tidal');
+  await openLyricSettings();
+  await moveFirst(evaluate, 'tidal');
+  await expand();
   await wait(first + "?.textContent === 'Original only' && !lyricRequests",
-    'manual offline selection uses the other version saved before timeout');
+    'offline priority changes use the other saved version without a request');
 };
 
 async function checkQueueEnd({ evaluate, wait, expect }) {
@@ -517,15 +550,31 @@ async function viewport(send, width) {
   await send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });
 }
 
-function lyricsToolbar(count) {
+const priorityOrder = "[...document.querySelectorAll('.lyric-priority li')].map(row => row.dataset.source).join()";
+
+async function moveFirst(evaluate, source) {
+  const selector = `.lyric-priority [data-source="${source}"] .move-up`;
+  for (let i = 0; i < 3; i++) {
+    if (!await evaluate(`(() => {
+      const button = document.querySelector('${selector}');
+      if (button.disabled) return false;
+      button.click();
+      return true;
+    })()`)) break;
+  }
+}
+
+function lyricSwitch() {
   return `(() => {
-    const toolbar = document.querySelector('.lyric-toolbar');
-    const controls = [...toolbar.children].filter(el => el.offsetWidth);
-    const box = document.querySelector('#lyrics-container').getBoundingClientRect();
-    if (box.height && toolbar.getBoundingClientRect().bottom > box.top) return false;
-    return controls.length === ${count} && controls.every(el => {
-      const r = el.getBoundingClientRect();
-      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    const el = document.querySelector('.lyrics-page .media-controls .toggle-lyrics');
+    if (!el || document.querySelectorAll('.toggle-lyrics').length !== 1 ||
+        document.querySelector('.lyric-toolbar, .lyric-source, .toggle-translation, .toggle-romaji, #show-lyrics, .player .lyrics-button')) return false;
+    const hidden = document.querySelector('.lyrics-page').classList.contains('cover-only');
+    if (el.getAttribute('aria-pressed') !== String(!hidden)) return false;
+    return [...el.parentElement.querySelectorAll('button')].every(button => {
+      const r = button.getBoundingClientRect();
+      return r.width > 0 && r.left >= 0 && r.right <= innerWidth &&
+        button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     });
   })()`;
 }
@@ -681,9 +730,18 @@ async function checkLyricBackfill({ send, evaluate, wait, expect }) {
   const button = "document.querySelector('.lyric-backfill button')";
   const ready = button + '?.disabled === false';
   await wait(ready, 'lyric backfill is available for local downloads');
-  expect(await evaluate("document.querySelector('.settings-page .lyric-source').value === 'tidal'"),
-    'downloading every source leaves the manual playback preference intact');
+  expect(await evaluate(priorityOrder + " === 'tidal,netease,qq,lrclib'"),
+    'downloading every source leaves the playback priority intact');
   await viewport(send, 360);
+  await wait(`(() => {
+    const list = document.querySelector('.lyric-priority ol');
+    list.scrollIntoView({ block: 'center' });
+    const arrows = [...list.querySelectorAll('button:enabled')];
+    return arrows.length === 6 && arrows.every(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+  })()`, 'priority arrows are reachable on a narrow screen');
   await wait("(() => { const b = " + button + "; b.scrollIntoView({block:'center'});" +
     " const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)); })()",
     'backfill button is reachable on narrow screens');
@@ -1063,7 +1121,7 @@ function installFixtures() {
           if (params.has('player')) window.savedPlayer = JSON.parse(params.get('player'));
           return result({ saved: true });
         }
-        const settings = test === 'stream-first' ? { cacheEnabled: false, lyricsBackground: 'dynamic' } : test === 'parallel' ? { lyricSource: 'tidal' } : {};
+        const settings = test === 'stream-first' ? { cacheEnabled: false, lyricsBackground: 'dynamic', lyricSourcePriority: ['netease', 'tidal', 'qq', 'lrclib'] } : test === 'parallel' ? { lyricSource: 'tidal' } : {};
         return result({ initialized: true, settings, player: {} });
       }
       case '/api/account':
@@ -1166,8 +1224,8 @@ function installFixtures() {
       case '/api/lyric':
         window.lyricRequests++;
         const provider = url.searchParams.get('source');
+        window.lyricSources.push(provider);
         if (test === 'parallel') {
-          window.lyricSources.push(provider);
           if (provider === 'qq' && window.delayProvider) {
             window.backfillSignal = options?.signal || input.signal;
             await new Promise(resolve => { window.finishProvider = resolve; });
@@ -1180,12 +1238,20 @@ function installFixtures() {
           await new Promise(resolve => { window.releaseDownloadLyrics = resolve; });
         }
         if (test === 'offline') return result({}, 503);
+        if (window.lyricScenario === 'missing-first' && provider === 'tidal') return result({});
+        if (window.lyricScenario === 'empty') return result({});
+        if (window.lyricScenario === 'mixed') {
+          if (provider === 'lrclib') return result({});
+          if (provider === 'tidal') return result({ source: provider, lrc: { lyric: '  ' } });
+          if (provider === 'qq') return result({}, 503);
+        }
         if (provider === 'qq') {
+          window.pendingLyricSignal = options?.signal || input.signal;
           await new Promise(resolve => { window.releaseLyrics = resolve; });
           return result({ source:'qq', lrc:{ lyric:'Late response' } });
         }
         if (provider === 'tidal') return result({ source: 'tidal', lrc: { lyric: 'Original only' } });
-        if (provider === 'lrclib' && !window.lyricMatchAvailable) return result({});
+        if (provider === 'lrclib') return result({});
         return result({
           source: 'netease',
           lrc: { lyric: '[00:00.00]時計です\n[00:08.50]机です' },

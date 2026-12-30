@@ -13,7 +13,7 @@ const QQ: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 const LRCLIB: &str = "https://lrclib.net/api/search";
 
 fn unavailable() -> ApiError {
-    ApiError::upstream(502, "歌词源暂时不可用，请切换来源或重试")
+    ApiError::upstream(502, "歌词源暂时不可用，请稍后重试")
 }
 
 async fn request(builder: RequestBuilder) -> Result<Value> {
@@ -241,10 +241,8 @@ async fn lrclib(http: &Client, url: &str, song: &Song<'_>) -> Result<LyricPayloa
     })
 }
 
-// Score complete sets from a single provider. Combining versions from different
-// releases can put every translation on the wrong line.
+// Keep each provider’s original and auxiliary lines together.
 pub async fn lookup(state: &AppState, id: i64, source: Source) -> Result<LyricPayload> {
-    use futures::{StreamExt, stream};
     let metadata = tokio::sync::OnceCell::new();
     let fetch = |provider| {
         let metadata = &metadata;
@@ -272,36 +270,16 @@ pub async fn lookup(state: &AppState, id: i64, source: Source) -> Result<LyricPa
             .map_err(|_| unavailable())?;
     }
 
-    // A timeout keeps the best complete response received so far. LRCLIB
-    // supplies originals, so only consult it if we still need synced text.
-    let mut best = LyricPayload::default();
-    let mut score = best.rank();
-    let _ = timeout(deadline, async {
-        let mut replies = stream::iter([Source::Tidal, Source::Netease, Source::Qq])
-            .map(fetch)
-            .buffer_unordered(3);
-        while let Some(result) = replies.next().await {
-            let Ok(candidate) = result else { continue };
-            let new_score = candidate.rank();
-            if new_score.0 && new_score > score {
-                best = candidate;
-                score = new_score;
-            }
-            if best.source == Some(Source::Netease) && score.1 == 2 && score.2 {
-                return;
-            }
-        }
-        if score.1 == 0
-            && !score.2
-            && let Ok(candidate) = fetch(Source::Lrclib).await
-            && candidate.lrc.is_some()
-            && candidate.rank() > score
+    // 兼容直接请求 auto 的客户端。按实例偏好串行查找，首个有效原文即返回。
+    let settings = state.settings.clone().access(None).await?.settings;
+    for provider in settings.lyric_source_priority {
+        if let Ok(Ok(payload)) = timeout(deadline, fetch(provider)).await
+            && payload.has_lyrics()
         {
-            best = candidate;
+            return Ok(payload);
         }
-    })
-    .await;
-    Ok(best)
+    }
+    Ok(LyricPayload::default())
 }
 
 #[cfg(test)]

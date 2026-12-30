@@ -196,6 +196,40 @@ fn subscription_label(account: Option<&crate::api::Account>) -> String {
 }
 
 #[component]
+fn LyricPriorityList() -> impl IntoView {
+    let settings = expect_context::<AppCtx>().settings;
+    let order = Memo::new(move |_| settings.with(|s| s.lyric_source_priority));
+    let len = shared::LyricSource::PROVIDERS.len();
+    view! {
+        <div class="item lyric-priority">
+            <div class="left">
+                <div class="title">"歌词源优先级"</div>
+                <div class="description">"从上到下依次查找，找到歌词后停止。离线时只查找已下载的版本。"</div>
+            </div>
+            <ol aria-label="歌词源优先级">
+                {(0..len).map(|i| {
+                    let source = move || order.get()[i];
+                    view! {
+                        <li data-source=move || source().key()>
+                            <span class="priority-number">{i + 1}</span>
+                            <span>{move || source().label()}</span>
+                            <button class="move-up" title="上移" disabled=i == 0
+                                aria-label=move || format!("上移{}", source().label())
+                                on:click=move |_| settings.update(|s| s.lyric_source_priority.swap(i, i - 1))
+                            >"↑"</button>
+                            <button class="move-down" title="下移" disabled=i + 1 == len
+                                aria-label=move || format!("下移{}", source().label())
+                                on:click=move |_| settings.update(|s| s.lyric_source_priority.swap(i, i + 1))
+                            >"↓"</button>
+                        </li>
+                    }
+                }).collect_view()}
+            </ol>
+        </div>
+    }
+}
+
+#[component]
 pub fn SettingsPage() -> impl IntoView {
     let app = use_context::<AppCtx>().expect("AppCtx");
     let settings = app.settings;
@@ -359,25 +393,7 @@ pub fn SettingsPage() -> impl IntoView {
                 </div>
 
                 <h3>"歌词"</h3>
-                <div class="item">
-                    <div class="left"><div class="title">"显示歌词"</div></div>
-                    <div class="right">
-                        <div class="toggle">
-                            <input id="show-lyrics" aria-label="显示歌词" type="checkbox"
-                                prop:checked=move || settings.with(|s| s.show_lyrics)
-                                on:change=move |ev| settings.update(|s| s.show_lyrics = event_target_checked(&ev))
-                            />
-                            <label for="show-lyrics"></label>
-                        </div>
-                    </div>
-                </div>
-                <div class="item">
-                    <div class="left">
-                        <div class="title">"歌词源"</div>
-                        <div class="description">"仅用于播放。自动模式会向第三方查询歌名和歌手，优先选择含翻译和注音的版本。"</div>
-                    </div>
-                    <div class="right"><crate::lyrics::LyricSourceSelect /></div>
-                </div>
+                <LyricPriorityList />
                 <div class="item">
                     <div class="left"><div class="title">"显示歌词翻译"</div></div>
                     <div class="right">

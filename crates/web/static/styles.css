@@ -1476,17 +1476,6 @@ nav .right-part .avatar:hover {
     transform: rotate(360deg);
   }
 }
-.player .lyrics-button span {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 17px;
-  width: 17px;
-  border: 1.5px solid currentColor;
-  border-radius: 5px;
-}
-.player .lyrics-button.active {
-  color: var(--color-primary);
-}
 @media (max-width: 960px) {
   .player .right-control-buttons .container .volume-control .volume-bar {
     width: 40px;
@@ -3439,6 +3428,42 @@ nav .right-part .avatar:hover {
   font-weight: 600;
   font-size: 16px;
 }
+.settings-page .lyric-priority {
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.settings-page .lyric-priority .left {
+  flex: 1 1 220px;
+}
+.settings-page .lyric-priority ol {
+  width: 224px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+}
+.settings-page .lyric-priority li {
+  display: grid;
+  grid-template-columns: 20px 1fr 32px 32px;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  font-weight: 500;
+}
+.settings-page .priority-number {
+  opacity: 0.55;
+  font-size: 14px;
+  text-align: center;
+}
+.settings-page .lyric-priority button {
+  padding: 0;
+  height: 32px;
+  font-size: 16px;
+}
+.settings-page .lyric-priority button:disabled {
+  opacity: 0.3;
+  cursor: default;
+  transform: none;
+}
 .settings-page .lyric-backfill {
   gap: 12px;
 }
@@ -3842,7 +3867,7 @@ nav .right-part .avatar:hover {
   background: var(--color-body-bg);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   clip: rect(auto, auto, auto, auto);
   transition: transform 0.4s;
 }
@@ -4054,58 +4079,24 @@ nav .right-part .avatar:hover {
   height: 22px;
   width: 22px;
 }
-.lyrics-page .lyric-toolbar {
-  /* Keep the toggle available even when the lyric column is hidden. */
-  grid-area: 1 / 1 / 2 / -1;
-  justify-self: end;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 26px 84px 8px;
-  border-radius: 12px;
-  background: var(--color-navbar-bg);
-  backdrop-filter: blur(16px);
-  padding: 4px;
-  z-index: 2;
-}
-.lyric-toolbar button,
-.lyrics-empty button {
-  background: transparent;
-  color: var(--color-text);
+.lyrics-page .media-controls .toggle-lyrics span {
   font-size: 14px;
   font-weight: 600;
-  padding: 0 9px;
-  height: 32px;
-  border: 0;
-  border-radius: 8px;
-  cursor: pointer;
+  line-height: 1;
+  opacity: 0.45;
 }
-.lyric-toolbar select {
-  min-width: 0;
-  text-overflow: ellipsis;
-}
-.lyric-toolbar button[aria-pressed="true"],
-.lyrics-empty button {
-  background: var(--color-primary-bg);
+.lyrics-page .media-controls .toggle-lyrics.active span {
+  opacity: 1;
   color: var(--color-primary);
 }
-.lyric-toolbar button:disabled {
-  opacity: 0.36;
-  cursor: default;
-}
-.lyric-toolbar button:enabled:hover {
-  box-shadow: inset 0 0 0 1px currentColor;
-}
-.lyric-toolbar button:focus-visible {
+.lyrics-page .toggle-lyrics:focus-visible {
   outline: 2px solid currentColor;
 }
-.lyrics-page.cover-only .lyric-toolbar > :not(.toggle-lyrics),
 .lyrics-page.cover-only .right-side {
   display: none;
 }
 .lyrics-page.cover-only .left-side {
-  grid-area: 2 / 1 / -1 / -1;
+  grid-area: 1 / 1 / -1 / -1;
   display: flex;
   justify-content: center;
   margin: 0 16px 20px;
@@ -4127,7 +4118,7 @@ nav .right-part .avatar:hover {
   border: none;
 }
 .lyrics-page .right-side {
-  grid-area: 2 / 2 / -1 / -1;
+  grid-area: 1 / 2 / 2 / -1;
   font-weight: 600;
   color: var(--color-text);
   margin-right: 24px;
@@ -4258,8 +4249,18 @@ nav .right-part .avatar:hover {
   --slider-fill: #fff;
 }
 @media (max-aspect-ratio: 10/9), (max-width: 700px) {
-  .lyrics-page .left-side {
+  .lyrics-page:not(.cover-only) .left-side {
+    grid-area: 2 / 1 / -1 / -1;
+    justify-content: center;
+    margin: 0 8px 12px;
+  }
+  .lyrics-page:not(.cover-only) .left-side :is(.date, .cover),
+  .lyrics-page:not(.cover-only) .left-side .controls :is(.top-part, .progress-bar) {
     display: none;
+  }
+  .lyrics-page:not(.cover-only) .left-side .controls,
+  .lyrics-page:not(.cover-only) .left-side .controls .media-controls {
+    margin-top: 0;
   }
   .lyrics-page .right-side {
     grid-column: 1 / -1;
@@ -4278,19 +4279,11 @@ nav .right-part .avatar:hover {
   .lyrics-page .fullscreen-button {
     left: 8px;
   }
-  .lyrics-page .lyric-toolbar {
-    gap: 2px;
-    margin: 14px 56px 8px;
-    box-sizing: border-box;
-    max-width: calc(100% - 112px);
+  .lyrics-page .left-side .controls .media-controls .middle {
+    padding: 0 4px;
   }
-  .lyric-toolbar button {
-    padding: 0 7px;
-  }
-  .lyric-toolbar select {
-    padding-left: 6px;
-    padding-right: 22px;
-    background-position: right 6px center;
+  .lyrics-page .left-side .controls .media-controls .middle button {
+    margin: 0 4px;
   }
 }
 @media screen and (min-width: 1200px) {
@@ -4397,17 +4390,17 @@ html[data-text-only],
   display: none;
 }
 [data-text-only] #app :is(nav, .player, .menu, .toast, .modal, .shade, .lyrics-page,
-  .lyric-toolbar, .close-button, .downloads-batch, select, option) {
+  .close-button, .downloads-batch, select, option) {
   background: var(--paper) !important;
 }
 [data-text-only] #app :is(.menu, .toast, .modal, .login .card, .button-two-tone, .search-box .container,
   .search-box-likepage .container, .input-box .container, input[type='text'], select, .toggle label,
-  .settings-page button, .modal .footer button, .account-menu, .lyric-toolbar button) {
+  .settings-page button, .modal .footer button, .account-menu) {
   border: 1px solid currentColor;
   box-sizing: border-box;
 }
 [data-text-only] #app :is(.navigation-links a.active, .button.active, .tab.active, .cat.active,
-  .button-icon.active, .lyric-toolbar [aria-pressed='true'], .line.highlight, .track.playing,
+  .button-icon.active, .line.highlight, .track.playing,
   .track.selected, .menu .item:hover, .toggle input:checked + label, .bar .fill, #thumbContainer div) {
   color: var(--paper) !important;
   background: var(--ink) !important;

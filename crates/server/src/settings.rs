@@ -76,6 +76,18 @@ fn apply(state: &mut ClientState, params: Params) -> Result<bool> {
         // changed the others since this page was opened.
         let patch: Map<String, Value> = serde_json::from_str(raw).map_err(invalid)?;
         let mut settings = serde_json::to_value(&state.settings).map_err(invalid)?;
+        if patch
+            .get("lyricSourcePriority")
+            .is_some_and(|v| !v.is_array())
+        {
+            return Err(ApiError::bad_request("歌词优先级必须是来源列表"));
+        }
+        // 旧客户端提交单选项时，不能同时保留其新字段，否则 serde 会检测到重复字段。
+        if patch.contains_key("lyricSource")
+            && let Some(fields) = settings.as_object_mut()
+        {
+            fields.remove("lyricSourcePriority");
+        }
         for (key, value) in patch {
             settings[key] = value;
         }

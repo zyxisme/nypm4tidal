@@ -437,17 +437,13 @@ impl CachedLyrics {
     pub fn get(&self, source: LyricSource) -> Option<&LyricPayload> {
         std::iter::once(&self.best)
             .chain(&self.alternatives)
-            .find(|p| {
-                p.lrc.as_ref().is_some_and(|l| !l.lyric.trim().is_empty())
-                    && (source == LyricSource::Auto
-                        || p.source.unwrap_or(LyricSource::Tidal) == source)
-            })
+            .find(|p| p.source.unwrap_or(LyricSource::Tidal) == source && p.has_lyrics())
     }
 
     pub fn missing(&self) -> impl Iterator<Item = LyricSource> + '_ {
-        LyricSource::ALL
+        LyricSource::PROVIDERS
             .into_iter()
-            .filter(|&s| s != LyricSource::Auto && self.get(s).is_none())
+            .filter(|&s| self.get(s).is_none())
     }
 
     pub fn insert(&mut self, mut payload: LyricPayload) -> bool {

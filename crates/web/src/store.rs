@@ -245,7 +245,7 @@ pub struct AppCtx {
     pub personal_fm: RwSignal<Vec<Track>>,
     pub modals: RwSignal<Modals>,
     pub menu: RwSignal<Option<MenuState>>,
-    pub show_lyrics: RwSignal<bool>,
+    pub player_expanded: RwSignal<bool>,
     pub reload_bump: RwSignal<u32>,
     /// The explore page's categories, fixed ones plus TIDAL's editorial pages.
     pub explore_categories: RwSignal<Vec<PlaylistCategory>>,
@@ -281,7 +281,7 @@ impl AppCtx {
             personal_fm: RwSignal::new(Vec::new()),
             modals: RwSignal::new(Modals::default()),
             menu: RwSignal::new(None),
-            show_lyrics: RwSignal::new(false),
+            player_expanded: RwSignal::new(false),
             reload_bump: RwSignal::new(0),
             explore_categories: RwSignal::new(static_categories()),
             lyric_backfill: RwSignal::new(None),

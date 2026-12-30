@@ -84,7 +84,10 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
     assert_eq!(initial["settings"]["cacheEnabled"], true);
     assert_eq!(initial["settings"]["showLyricsTranslation"], true);
     assert_eq!(initial["settings"]["showLyricsRomaji"], true);
-    assert_eq!(initial["settings"]["lyricSource"], "auto");
+    assert_eq!(
+        initial["settings"]["lyricSourcePriority"],
+        json!(["tidal", "netease", "qq", "lrclib"])
+    );
     let legacy = [
         ("initialize", json!(true)),
         (
@@ -132,7 +135,11 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
     assert_eq!(settings["lyricsBackground"], "dynamic");
     assert_eq!(settings["showLyricsTranslation"], false);
     assert_eq!(settings["showLyricsRomaji"], true);
-    assert_eq!(settings["lyricSource"], "netease");
+    assert_eq!(
+        settings["lyricSourcePriority"],
+        json!(["netease", "tidal", "qq", "lrclib"])
+    );
+    assert!(settings.get("lyricSource").is_none());
     assert_eq!(settings["musicQuality"], "hires");
     assert_eq!(settings["downloadQuality"], "lossless");
     assert_eq!(settings["enabledPlaylistCategories"], json!(["pages/home"]));
@@ -149,6 +156,19 @@ async fn settings_restore_after_restart_and_merge_independent_changes() {
         ("settings", json!({"downloadConcurrency":0})),
         ("settings", json!({"downloadConcurrency":6})),
         ("settings", json!({"cacheEnabled":"false"})),
+        (
+            "settings",
+            json!({"lyricSourcePriority":["tidal","netease","qq"]}),
+        ),
+        (
+            "settings",
+            json!({"lyricSourcePriority":["tidal","netease","qq","qq"]}),
+        ),
+        (
+            "settings",
+            json!({"lyricSourcePriority":["auto","netease","qq","lrclib"]}),
+        ),
+        ("settings", json!({"lyricSourcePriority":"tidal"})),
         ("settings", json!({"lyricSource":"unknown"})),
         ("player", json!({"list":[7], "index":2})),
         (

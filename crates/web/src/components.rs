@@ -1410,8 +1410,7 @@ pub fn PlayerBar() -> impl IntoView {
                 })
                 .unwrap_or(false);
             if same {
-                let next = !ctx_click.show_lyrics.get_untracked();
-                ctx_click.show_lyrics.set(next);
+                ctx_click.player_expanded.set(true);
             }
         }
     };
@@ -1451,7 +1450,7 @@ pub fn PlayerBar() -> impl IntoView {
                 let has_list = !is_fm && !source_path.is_empty();
                 let nyancat = settings.nyancat_style && !settings.text_only();
                 let show_reversed = settings.enable_reversed_mode;
-                let show_lyrics = body_ctx.show_lyrics.get();
+                let expanded = body_ctx.player_expanded.get();
 
                 let nav_album = nav_sv.get_value();
                 let nav_source = nav_sv.get_value();
@@ -1465,7 +1464,7 @@ pub fn PlayerBar() -> impl IntoView {
                 let ctx_shuffle = body_ctx.clone();
                 let ctx_reversed = body_ctx.clone();
                 let ctx_mute = body_ctx.clone();
-                let ctx_lyrics = body_ctx.clone();
+                let ctx_expand = body_ctx.clone();
 
                 let on_seek = {
                     let ctx = body_ctx.clone();
@@ -1688,17 +1687,13 @@ pub fn PlayerBar() -> impl IntoView {
                                         </div>
                                     </div>
                                     <button
-                                        class="button-icon lyrics-button"
-                                        class:active=show_lyrics
-                                        title="歌词"
-                                        aria-label="歌词"
-                                        aria-expanded=show_lyrics.to_string()
-                                        on:click=move |_| {
-                                            let v = !ctx_lyrics.show_lyrics.get_untracked();
-                                            ctx_lyrics.show_lyrics.set(v);
-                                        }
+                                        class="button-icon expand-player"
+                                        title="展开播放页"
+                                        aria-label="展开播放页"
+                                        aria-expanded=expanded.to_string()
+                                        on:click=move |_| ctx_expand.player_expanded.set(true)
                                     >
-                                        <span>"词"</span>
+                                        <Icon name="arrow-up" text="展开" />
                                     </button>
                                 </div>
                             </div>

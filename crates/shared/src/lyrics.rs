@@ -12,14 +12,10 @@ pub enum LyricSource {
     Lrclib,
 }
 
+pub type LyricPriority = [LyricSource; 4];
+
 impl LyricSource {
-    pub const ALL: [Self; 5] = [
-        Self::Auto,
-        Self::Tidal,
-        Self::Netease,
-        Self::Qq,
-        Self::Lrclib,
-    ];
+    pub const PROVIDERS: LyricPriority = [Self::Tidal, Self::Netease, Self::Qq, Self::Lrclib];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -42,7 +38,9 @@ impl LyricSource {
     }
 
     pub fn parse(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.key() == key)
+        std::iter::once(Self::Auto)
+            .chain(Self::PROVIDERS)
+            .find(|s| s.key() == key)
     }
 }
 
@@ -145,8 +143,14 @@ fn align(lines: &mut [Line], extra: &Option<LyricText>, set: fn(&mut Line, Strin
 }
 
 impl LyricPayload {
-    /// Shared by automatic online selection and the offline cache. Only count
-    /// auxiliary lines that actually align with the original.
+    /// 缺少原文、只有时间标签或元数据时，继续尝试下一个来源。
+    pub fn has_lyrics(&self) -> bool {
+        self.lrc
+            .as_ref()
+            .is_some_and(|text| !parse(&text.lyric).is_empty())
+    }
+
+    /// 仅决定兼容旧下载格式的顶层版本，不参与播放时的优先级选择。
     pub fn rank(&self) -> (bool, u8, bool, u8) {
         let lines = self.lines();
         let synced = lines.first().is_some_and(|l| l.time_ms.is_some());
