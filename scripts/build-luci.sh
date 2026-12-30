@@ -74,13 +74,20 @@ CONFIG_USE_APK=y
 # CONFIG_ALL is not set
 EOF
 make defconfig
-grep -Fxq "CONFIG_PACKAGE_$pkg=m" .config
-grep -Fxq 'CONFIG_USE_APK=y' .config
-grep -Fxq 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a72"' .config
+grep -Eq "^CONFIG_PACKAGE_$pkg=[my]$" .config || { echo "LuCI package not enabled" >&2; exit 1; }
+grep -Fxq 'CONFIG_USE_APK=y' .config || { echo "SDK is not using APK" >&2; exit 1; }
+grep -Fxq 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a72"' .config || {
+    echo "Unexpected SDK architecture" >&2
+    exit 1
+}
 
 # Use the preinstalled Rust target with the feed's rust-package.mk and SDK
 # linker. Runtime dependencies come from the firmware feeds, not this build.
-test -d "$(rustc --print target-libdir --target aarch64-unknown-linux-musl)"
+target_libdir=$(rustc --print target-libdir --target aarch64-unknown-linux-musl)
+if [[ ! -d $target_libdir ]]; then
+    echo "Missing aarch64 musl standard library in the SDK build toolchain" >&2
+    exit 1
+fi
 # Populate the SDK's libc/libgcc dependency manifests before packaging.
 make -j2 NO_DEPS=1 package/toolchain/compile
 make -j2 NO_DEPS=1 "CARGO_HOME=${CARGO_HOME:-$tmp/sdk/dl/cargo}" "package/$pkg/compile"

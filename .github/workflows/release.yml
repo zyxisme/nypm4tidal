@@ -222,6 +222,9 @@ jobs:
           python3 tests/smoke.py
 
       - name: Build with the pinned ImmortalWrt SDK
+        env:
+          # The SDK builds outside the checkout's rustup directory override.
+          RUSTUP_TOOLCHAIN: ${{ needs.web.outputs.toolchain }}
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bison flex gawk gettext libncurses-dev rsync unzip zstd
