@@ -97,9 +97,11 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 发布前额外运行 `cargo rustc --locked --release -p web --target wasm32-unknown-unknown -- -D warnings`，检查发布模式下的未使用代码。仅本地默认构建成功不能排除 CI 将警告视为错误。
 
-1. 更新 `Cargo.toml` 中的 workspace 版本，同步 `Cargo.lock` 中所有继承版本的包（v0.2.13 为 `nypm4tidal`、`shared`、`tidal-api`、`web`、`xtask`）。依赖已缓存时可运行 `cargo metadata --offline --format-version 1 >/dev/null`，检查差异不包含无关依赖升级，再运行带 `--locked` 的构建。可在 `.github/releases/vX.Y.Z.md` 编写说明，缺省时由 GitHub 生成。升级 wasm-bindgen 或 Binaryen 时同步更新工作流中的下载校验值。
+1. 更新 `Cargo.toml` 中的 workspace 版本，同步 `Cargo.lock` 中所有继承版本的包（v0.2.14 为 `nypm4tidal`、`shared`、`tidal-api`、`web`、`xtask`）。依赖已缓存时可运行 `cargo metadata --offline --format-version 1 >/dev/null`，检查差异不包含无关依赖升级，再运行带 `--locked` 的构建。可在 `.github/releases/vX.Y.Z.md` 编写说明，缺省时由 GitHub 生成。升级 wasm-bindgen 或 Binaryen 时同步更新工作流中的下载校验值。
 2. 推送与 workspace 匹配的 `vX.Y.Z` 标签，或在 Actions 中手动运行 Release，留空标签时自动使用 workspace 版本。已有标签必须指向当前构建的提交。工作流不会覆盖已发布的版本。
 3. 核对 Release 附件、校验值以及 `nypm4tidal --version` 和 `/api/health`。本地版本由 `crates/server/build.rs` 依次从 `NYPMTIDAL_VERSION`、匹配 `v*` 的 Git 标签与 workspace 版本解析。
+
+未打标签时，默认本地构建可能从上一标签推导开发版本号。核验正式版本请与发布工作流一致，构建时显式指定与 workspace 匹配的 \`NYPMTIDAL_VERSION\`，并检查程序版本、健康接口及发布附件校验值。
 
 未经要求不要提交、打标签、推送或发布。
 
@@ -107,4 +109,4 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ### 最近一次工作
 
-2026-12-30（UTC）：歌词改为按设置优先级故障转移，全屏播放控件旁仅保留「词」开关。构建、HTTP 冒烟及 Chromium 99 两种隔离回归通过；未请求真实歌词服务。
+2026-12-30（UTC）：v0.2.14 发布准备，包含歌词来源故障转移、全源下载与补下、全屏播放页单一歌词开关。本地常规检查、前端发布警告检查、Linux 静态构建、HTTP 和 TLS 冒烟通过。远端发布核验结果见本机交接记录。
