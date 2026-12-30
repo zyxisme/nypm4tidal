@@ -109,4 +109,4 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ### 最近一次工作
 
-2026-12-30（UTC）：v0.2.14 发布准备，包含歌词来源故障转移、全源下载与补下、全屏播放页单一歌词开关。本地常规检查、前端发布警告检查、Linux 静态构建、HTTP 和 TLS 冒烟通过。远端发布核验结果见本机交接记录。
+2026-12-30（UTC）：完成树莓派 3B 搭配 ImmortalWrt 的蓝牙播放代理可行性调研，未实现功能或改动设备。核对的两个官方版本中，`mpd-full` 支持 PulseAudio 输出，`pulseaudio-daemon-avahi` 包含 BlueZ 音频模块。尚未实机验证。
