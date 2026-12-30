@@ -249,7 +249,30 @@ pub fn SettingsPage() -> impl IntoView {
     let font_change = move |ev| {
         settings.update(|s| s.lyric_font_size = event_target_value(&ev).parse().unwrap_or(28));
     };
-
+    let playback_target_change =
+        move |ev| settings.update(|s| s.playback_target = event_target_value(&ev));
+    let playback_proxy_change = move |ev| {
+        let input = event_target::<web_sys::HtmlInputElement>(&ev);
+        let value = input.value();
+        let value = value.trim().trim_end_matches('/');
+        if !value.is_empty() && !shared::preferences::valid_playback_proxy(value) {
+            input.set_value(&settings.with_untracked(|s| s.playback_proxy_url.clone()));
+            app.toast("请输入不含凭据、查询参数或片段的 HTTP(S) 代理地址");
+            return;
+        }
+        settings.update(|s| s.playback_proxy_url = value.to_string());
+    };
+    let playback_key_change = move |ev| {
+        let input = event_target::<web_sys::HtmlInputElement>(&ev);
+        let endpoint = settings.with_untracked(|s| s.playback_proxy_url.clone());
+        if endpoint.is_empty() {
+            app.toast("请先填写代理地址");
+        } else {
+            crate::remote::set_key(&endpoint, input.value());
+            app.toast("已更新当前页面的代理控制密钥");
+        }
+        input.set_value("");
+    };
     view! {
         <div class="settings-page">
             <div class="container">
@@ -392,7 +415,49 @@ pub fn SettingsPage() -> impl IntoView {
                     </div>
                 </div>
 
-                <h3>"歌词"</h3>
+                <h3>"播放设备"</h3>
+                <div class="item">
+                    <div class="left">
+                        <div class="title">"播放位置"</div>
+                        <div class="description">"选择浏览器本地播放，或让 LuCI Rust 代理在树莓派上通过 MPD / 蓝牙播放。"</div>
+                    </div>
+                    <div class="right">
+                        <select
+                            aria-label="播放位置"
+                            prop:value=move || settings.get().playback_target
+                            on:change=playback_target_change
+                        >
+                            <option value="browser">"当前浏览器"</option>
+                            <option value="proxy">"LuCI 播放代理"</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="item">
+                    <div class="left">
+                        <div class="title">"LuCI 代理地址"</div>
+                    <div class="description">"填写浏览器可访问的代理地址。代理仅播放在线单文件音源，从已下载页面播放仍使用本机。"</div>
+                    </div>
+                    <div class="right">
+                        <input
+                            aria-label="LuCI 代理地址"
+                            prop:value=move || settings.get().playback_proxy_url
+                        on:change=playback_proxy_change
+                        type="url" autocomplete="off"
+                    />
+                </div>
+            </div>
+            <div class="item">
+                <div class="left">
+                    <div class="title">"代理控制密钥"</div>
+                    <div class="description">"仅在当前页面使用，不随设置保存。刷新页面后需重新输入。"</div>
+                </div>
+                <div class="right">
+                    <input aria-label="代理控制密钥" type="password" autocomplete="off"
+                        on:change=playback_key_change />
+                </div>
+            </div>
+
+            <h3>"歌词"</h3>
                 <LyricPriorityList />
                 <div class="item">
                     <div class="left"><div class="title">"显示歌词翻译"</div></div>

@@ -102,7 +102,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
       document.querySelector('.settings-page option[value=tr]')?.selected &&
       ${volume}?.value === '0'`, 'empty browser restores appearance, language, lyrics and mute');
     expect(await evaluate(`${priorityOrder} === 'netease,qq,tidal,lrclib' &&
-      [...document.querySelectorAll('.settings-page select')].map(e=>e.value).join() === 'tr,dark,ocean,hires,dynamic,36,lossless,2' &&
+      [...document.querySelectorAll('.settings-page select')].map(e=>e.value).join() === 'tr,dark,ocean,hires,browser,dynamic,36,lossless,2' &&
       !document.querySelector('#show-lyrics, .settings-page .toggle-lyrics, .settings-page .lyric-source') &&
       document.querySelector('#show-lyrics-translation')?.checked && !document.querySelector('#show-lyrics-romaji')?.checked &&
       [...document.querySelectorAll('.settings-page input[type=checkbox]:not(#show-lyrics-translation):not(#show-lyrics-romaji)')].map(e=>Number(e.checked)).join() === '1,1,1,1,0'`), 'all settings controls match their saved values');
@@ -211,6 +211,7 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
     return;
   }
 
+  await checkPlaybackTarget({ evaluate, goto, wait, expect });
   await checkParallelDownloads({ send, evaluate, goto, wait, expect, sleep });
   await checkArtwork({ send, evaluate, goto, expect, wait });
   await checkSearch({ send, evaluate, goto, wait, sleep, expect });
@@ -508,6 +509,38 @@ module.exports = async function ({ mode, send, evaluate, goto, sleep, expect }) 
   await wait(first + "?.textContent === 'Original only' && !lyricRequests",
     'offline priority changes use the other saved version without a request');
 };
+
+async function checkPlaybackTarget({ evaluate, goto, wait, expect }) {
+  await goto('/settings?case=proxy', 700);
+  await wait("document.querySelector('.player .play') && document.querySelector('option[value=proxy]')", 'proxy settings ready');
+  await evaluate(`(() => {
+    const choose = (el, value) => {
+      el.value = value;
+      el.dispatchEvent(new Event('change', { bubbles:true }));
+    };
+    window.changeTarget = value => choose(document.querySelector('option[value=proxy]').parentElement, value);
+    changeTarget('proxy');
+    choose(document.querySelector('input[aria-label="LuCI 代理地址"]'), location.origin + '/proxy');
+    document.querySelector('.player .play').click();
+  })()`);
+  expect(await evaluate("!playbackRequests && !proxyCalls.length"), 'no fallback without a control key');
+  await evaluate(`(() => {
+    const key = document.querySelector('input[aria-label="代理控制密钥"]');
+    key.value = proxyKey;
+    key.dispatchEvent(new Event('change', { bubbles:true }));
+    document.querySelector('.player .play').click();
+  })()`);
+  await wait("proxyCalls.includes('play') && proxyCalls.includes('status') && document.querySelector('.player .play.active')", 'proxy plays and polls');
+  expect(await evaluate("!playbackRequests && !JSON.stringify(localStorage).includes(proxyKey) && !keySaved"), 'proxy key stays in memory');
+  await evaluate("document.querySelector('.player .play').click()");
+  await wait("proxyCalls.includes('pause') && !document.querySelector('.player .play.active')", 'proxy pauses');
+  await evaluate("document.querySelector('.player .play').click()");
+  await wait("proxyCalls.includes('resume') && document.querySelector('.player .play.active')", 'proxy resumes');
+  await evaluate("changeTarget('browser')");
+  await wait("proxyCalls.includes('stop') && !document.querySelector('.player .play.active')", 'switching target stops proxy');
+  await evaluate("document.querySelector('.player .play').click()");
+  await wait("playbackRequests > 0", 'browser playback restored');
+}
 
 async function checkQueueEnd({ evaluate, wait, expect }) {
   // Seek close to the end, then let the browser deliver the real ended event.
@@ -1086,9 +1119,32 @@ function installFixtures() {
   if (test === 'parallel') window.audioGates = [];
   window.confirm = () => true;
   const pending = new Promise(resolve => { window.release = resolve; });
+  if (test === 'proxy') {
+    window.proxyKey = crypto.randomUUID();
+    window.proxyCalls = [];
+    window.keySaved = false;
+  }
+  let proxyTrack, proxyState;
   window.fetch = async (input, options) => {
     const url = new URL(typeof input === 'string' ? input : input.url, location.href);
     const path = url.pathname;
+    if (test === 'proxy' && path.startsWith('/proxy/api/')) {
+      if (input.headers.get('x-nypm4tidal-token') !== proxyKey) return result({}, 401);
+      const body = input.method === 'POST' ? await input.json() : {};
+      if (path.endsWith('/play')) {
+        proxyTrack = body.trackId;
+        proxyState = 'play';
+        proxyCalls.push('play');
+        return result({ playing: true });
+      }
+      if (path.endsWith('/control')) {
+        proxyState = body.action;
+        proxyCalls.push(body.action === 'play' ? 'resume' : body.action);
+        return result({ ok: true });
+      }
+      proxyCalls.push('status');
+      return result({ currentTrack: proxyTrack, mpd: { reachable: true, state: proxyState, elapsed: 1 } });
+    }
     if (test === 'parallel' && url.protocol === 'blob:') {
       const signal = options?.signal || input.signal;
       const ok = await new Promise(resolve => {
@@ -1106,6 +1162,14 @@ function installFixtures() {
       case '/api/settings': {
         const write = input.method === 'POST';
         if (write) window.settingsWrites++;
+        if (test === 'proxy') {
+          if (write) {
+            window.keySaved ||= (await input.text()).includes(proxyKey);
+            return result({ saved: true });
+          }
+          const id = Math.floor(Math.random() * 1000) + 1;
+          return result({ initialized: true, settings: {}, player: { current: track(id), list: [id] } });
+        }
         if (test === 'unavailable') return result({ message: 'unavailable' }, 503);
         if (write && window.disconnectNextSave) {
           window.disconnectNextSave = false;

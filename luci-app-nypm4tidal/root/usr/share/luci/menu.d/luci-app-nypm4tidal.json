@@ -1,0 +1,8 @@
+{
+  "admin/services/nypm4tidal": {
+    "title": "TIDAL 播放代理",
+    "order": 70,
+    "action": { "type": "view", "path": "nypm4tidal/player" },
+    "depends": { "acl": [ "luci-app-nypm4tidal" ] }
+  }
+}

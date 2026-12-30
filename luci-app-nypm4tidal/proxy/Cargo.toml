@@ -1,0 +1,23 @@
+[package]
+name = "nypm4tidal-luci-proxy"
+version = "0.2.14"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+
+[[bin]]
+name = "nypm4tidal-luci-proxy"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+rand = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "webpki-roots", "json", "query", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace]

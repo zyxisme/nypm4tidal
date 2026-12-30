@@ -1,0 +1,10 @@
+{
+  "luci-app-nypm4tidal": {
+    "description": "Grant access to the nypm4tidal LuCI playback proxy settings",
+    "read": {
+      "uci": [
+        "nypm4tidal"
+      ]
+    }
+  }
+}

@@ -1,4 +1,5 @@
 /target
+/luci-app-nypm4tidal/proxy/target/
 /crates/web/dist
 /data
 /HANDOFF.md

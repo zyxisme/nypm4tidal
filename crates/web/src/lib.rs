@@ -10,6 +10,7 @@ mod mse;
 mod pages;
 mod player;
 mod preferences;
+mod remote;
 mod store;
 mod util;
 

@@ -40,6 +40,12 @@
 - 下载歌词逐一请求所有具体来源，不请求自动模式；播放偏好只影响播放。每首歌的各版本仍共用一条歌词记录，最佳版本在顶层，其他版本放在 `alternatives`；无来源的旧歌词按 TIDAL 识别。设置页补下只查缺失来源，按首推进。写入前在同一事务复核音频键、元数据键并合并最新歌词，不覆盖已有版本，清空下载要中止补下。不要为统计大小读取整库音频。
 - Service Worker 只清理 `nypm4tidal-shell-*` 缓存。未版本化的 JS/WASM 不能设为 immutable。构建时对 HTML、Service Worker、CSS、JS 及 JS 引用的 WASM 使用一致的资源版本，版本计算包含未注入版本的 HTML、CSS 和 Service Worker。安装时核对核心 MIME、HTML/JS 的版本引用和 CSS/WASM 的 SHA-256 完整性；仅当前版本的 WASM 可标记 immutable。核心外壳安装失败不得激活并删除旧版，图标和字体缺失不能阻止核心安装。断网重开需 HTTPS 或本机可信来源，显式从「已下载」播放不受在线优先级开关影响。
 
+## 路由器播放代理
+
+- `luci-app-nypm4tidal/` 是独立的 ImmortalWrt 软件包，`proxy/` 是自带锁文件的 Rust 工作区，不加入主 workspace。使用 packages feed 的 Rust 构建规则；不要固定架构、复制本地 target 或提交构建产物。部署、硬件准备与验收见该目录的 README。
+- 默认使用浏览器播放。网页控制密钥只保存在页面内存并与代理地址绑定，禁止写入共享偏好和本地缓存。切换目标应停用旧输出，不让过期轮询覆盖当前曲目；缺少代理配置不能静默改用浏览器。已下载页面的本地播放不走代理。
+- `shared::media_url` 返回相对路径，转发要保留服务基路径、原始查询及范围请求；代理只接收单文件，不拼接 DASH。MPD 回连地址与浏览器控制地址用途不同。主仓库校验不覆盖独立 crate，修改代理后在软件包目录执行 `cargo build --locked --manifest-path proxy/Cargo.toml` 和 `python3 tests/smoke.py`，使用默认独立目标目录。修改播放目标时另跑 Chromium 99 的 fixtures 和 settings 模式。模拟检查不等于蓝牙实机验收。
+
 ## 构建与校验
 
 工具链见 `rust-toolchain.toml`。`wasm-bindgen-cli` 需与 `Cargo.lock` 一致（0.2.130）。使用 Binaryen 120 和 esbuild 0.25.5；旧版 Binaryen 可能破坏 `__wbindgen_externrefs` 表。Linux 静态版还需 musl 工具链。
@@ -109,4 +115,4 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ### 最近一次工作
 
-2026-12-30（UTC）：核对 Chrome 99 的输出权限和平台差异。隔离的桌面 Chromium 99 在无授权时拒绝非默认输出请求，音乐和视频元素均保持默认输出。未实测 USB 声卡或 Windows 独占，未改播放代码。
+2026-12-30（UTC）：完成独立 LuCI 播放代理、网页播放目标切换和相关文档。主仓库检查、独立代理构建与模拟转发、HTTP 冒烟、Chromium 99 两组回归通过。未在目标 SDK 编包、安装到路由器或验证授权音源与蓝牙实机输出。

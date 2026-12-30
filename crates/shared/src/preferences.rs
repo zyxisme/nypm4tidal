@@ -180,6 +180,10 @@ pub struct Settings {
     pub volume_before_mute: f64,
     /// Client-side download cache (audio + metadata + lyrics in IndexedDB).
     pub cache_enabled: bool,
+    /// Playback target: the browser audio element or a LuCI Rust proxy.
+    pub playback_target: String,
+    /// HTTP(S) address of the LuCI Rust playback proxy.
+    pub playback_proxy_url: String,
 }
 
 impl Default for Settings {
@@ -208,6 +212,8 @@ impl Default for Settings {
             volume: 1.0,
             volume_before_mute: 1.0,
             cache_enabled: true,
+            playback_target: "browser".into(),
+            playback_proxy_url: String::new(),
         }
     }
 }
@@ -239,7 +245,23 @@ impl Settings {
             && matches!(self.lyric_font_size, 16 | 22 | 28 | 36)
             && (0.0..=1.0).contains(&self.volume)
             && (0.0..=1.0).contains(&self.volume_before_mute)
+            && matches!(self.playback_target.as_str(), "browser" | "proxy")
+            && (self.playback_proxy_url.is_empty()
+                || valid_playback_proxy(&self.playback_proxy_url))
     }
+}
+
+/// Only a base URL belongs in synced settings. A control key never does.
+pub fn valid_playback_proxy(value: &str) -> bool {
+    value.len() <= 512
+        && !value.contains(['@', '\\', '?', '#'])
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+        && value.split_once("://").is_some_and(|(scheme, rest)| {
+            matches!(scheme, "http" | "https") && !rest.starts_with('/')
+        })
+        && url::Url::parse(value).is_ok_and(|url| {
+            url.host_str().is_some() && url.username().is_empty() && url.password().is_none()
+        })
 }
 
 impl PlayerUi {

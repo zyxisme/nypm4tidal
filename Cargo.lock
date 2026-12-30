@@ -2661,6 +2661,7 @@ version = "0.2.14"
 dependencies = [
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]

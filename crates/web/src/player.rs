@@ -3,7 +3,7 @@
 //! reversed mode, play-next queue, personal FM, playlist sources).
 
 use crate::store::{AppCtx, PlaylistSource, RepeatMode};
-use crate::{api, cache, util};
+use crate::{api, cache, remote, util};
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -17,6 +17,7 @@ use web_sys::HtmlAudioElement;
 const APP_NAME: &str = "nypm4tidal";
 
 thread_local! {
+    static ACTIVE_PROXY: RefCell<Option<remote::Client>> = const { RefCell::new(None) };
     static AUDIO: RefCell<Option<HtmlAudioElement>> = const { RefCell::new(None) };
     static SOURCE_GENERATION: Cell<Option<u64>> = const { Cell::new(None) };
     static CONSECUTIVE_FAILURES: Cell<usize> = const { Cell::new(0) };
@@ -102,6 +103,12 @@ pub fn init_audio(ctx: &AppCtx) {
     {
         let ctx = ctx.clone();
         let tick = Closure::<dyn FnMut()>::new(move || {
+            if !SOURCE_GENERATION
+                .with(Cell::get)
+                .is_some_and(is_current_generation)
+            {
+                return;
+            }
             if let Some(a) = audio() {
                 let time = a.current_time();
                 let duration = a.duration();
@@ -121,6 +128,25 @@ pub fn init_audio(ctx: &AppCtx) {
     let settings = ctx.settings.get_untracked();
     player_el.set_volume(settings.volume.clamp(0.0, 1.0));
     init_media_session(ctx);
+    let ctx = *ctx;
+    Effect::watch(
+        move || {
+            ctx.settings
+                .with(|s| (s.playback_target.clone(), s.playback_proxy_url.clone()))
+        },
+        move |target, old, _| {
+            let Some(old) = old else { return };
+            if old.0 == "browser" && target.0 == "browser" {
+                return;
+            }
+            if ctx.player.with_untracked(|p| p.current.is_some()) {
+                next_generation();
+                detach_proxy(&ctx);
+                stop_playback(&ctx);
+            }
+        },
+        false,
+    );
 }
 
 fn media_session() -> Option<JsValue> {
@@ -360,7 +386,10 @@ fn fail_track(ctx: &AppCtx, generation: u64, message: String) {
 
 /// Start playing an already-resolved track.
 pub fn start_track(ctx: &AppCtx, track: Track, autoplay: bool) {
-    start_track_at(ctx, track, autoplay, 0.0, false);
+    let local = ctx
+        .player
+        .with_untracked(|p| p.playlist_source.kind == "downloads");
+    start_track_at(ctx, track, autoplay, 0.0, local);
 }
 
 fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64, local: bool) {
@@ -394,6 +423,49 @@ fn start_track_at(ctx: &AppCtx, track: Track, autoplay: bool, offset: f64, local
         }
     }
     crate::mse::close();
+
+    detach_proxy(ctx);
+    if !local
+        && ctx
+            .settings
+            .with_untracked(|s| s.playback_target == "proxy")
+    {
+        if !autoplay {
+            ctx.player.update(|p| p.loading = false);
+            return;
+        }
+        let settings = ctx.settings.get_untracked();
+        let Some(client) = remote::client(&settings.playback_proxy_url) else {
+            stop_playback(ctx);
+            ctx.toast("请先在设置中填写代理地址和控制密钥");
+            return;
+        };
+        ACTIVE_PROXY.with(|slot| slot.replace(Some(client.clone())));
+        let ctx = *ctx;
+        spawn_local(async move {
+            let result = client
+                .play(track.id, &settings.music_quality, &track.name, offset)
+                .await;
+            if !is_current_generation(generation) {
+                return;
+            }
+            match result {
+                Ok(()) => {
+                    ctx.player.update(|p| {
+                        p.playing = true;
+                        p.loading = false;
+                    });
+                    update_media_session(&ctx, &track, true);
+                }
+                Err(message) => {
+                    detach_proxy(&ctx);
+                    stop_playback(&ctx);
+                    ctx.toast(message);
+                }
+            }
+        });
+        return;
+    }
 
     let ctx = ctx.clone();
     spawn_local(async move {
@@ -874,7 +946,49 @@ pub fn play_queued_track(ctx: &AppCtx, id: i64, index: usize, inserted: bool) {
     }
 }
 
+fn active_proxy() -> Option<remote::Client> {
+    ACTIVE_PROXY.with(|slot| slot.borrow().clone())
+}
+
+fn detach_proxy(ctx: &AppCtx) {
+    if let Some(client) = ACTIVE_PROXY.with(RefCell::take) {
+        let ctx = *ctx;
+        spawn_local(async move {
+            if client.control("stop", None).await.is_err() {
+                ctx.toast("无法确认代理已停止，请检查播放设备");
+            }
+        });
+    }
+}
+
+fn proxy_control(ctx: &AppCtx, action: &'static str, value: Option<f64>) -> bool {
+    let Some(client) = active_proxy() else {
+        return false;
+    };
+    let ctx = *ctx;
+    let generation = GENERATION.with(Cell::get);
+    spawn_local(async move {
+        let result = client.control(action, value).await;
+        if !is_current_generation(generation) {
+            return;
+        }
+        match result {
+            Ok(()) if action == "play" => {
+                ctx.player.update(|p| p.playing = true);
+                if let Some(track) = ctx.player.get_untracked().current {
+                    util::set_document_title(&format!("{} - {}", track.name, track.artist_names()));
+                    update_media_session(&ctx, &track, true);
+                }
+            }
+            Err(message) => ctx.toast(message),
+            _ => {}
+        }
+    });
+    true
+}
+
 pub fn pause(ctx: &AppCtx) {
+    proxy_control(ctx, "pause", None);
     if let Some(a) = audio() {
         let _ = a.pause();
     }
@@ -886,6 +1000,9 @@ pub fn pause(ctx: &AppCtx) {
 }
 
 pub fn resume(ctx: &AppCtx) {
+    if proxy_control(ctx, "play", None) {
+        return;
+    }
     let Some(a) = audio() else {
         return;
     };
@@ -901,7 +1018,13 @@ pub fn resume(ctx: &AppCtx) {
             } else {
                 state.time
             };
-            start_track_at(ctx, track, true, offset, false);
+            start_track_at(
+                ctx,
+                track,
+                true,
+                offset,
+                state.playlist_source.kind == "downloads",
+            );
         }
         return;
     }
@@ -943,8 +1066,12 @@ pub fn toggle_play(ctx: &AppCtx) {
 }
 
 pub fn seek(ctx: &AppCtx, seconds: f64) {
+    let clamped = seconds.max(0.0);
+    if proxy_control(ctx, "seek", Some(clamped)) {
+        ctx.player.update(|p| p.time = clamped);
+        return;
+    }
     if let Some(a) = audio() {
-        let clamped = seconds.max(0.0);
         a.set_current_time(clamped);
         ctx.player.update(|p| p.time = clamped);
     }
@@ -952,6 +1079,7 @@ pub fn seek(ctx: &AppCtx, seconds: f64) {
 
 pub fn set_volume(ctx: &AppCtx, volume: f64) {
     let volume = volume.clamp(0.0, 1.0);
+    proxy_control(ctx, "volume", Some(volume));
     if let Some(a) = audio() {
         a.set_volume(volume);
     }
@@ -1160,10 +1288,60 @@ pub fn clear_play_next(ctx: &AppCtx) {
 }
 
 /// Spawn the periodic progress sync loop.
+async fn poll_proxy(ctx: &AppCtx, client: remote::Client) {
+    let generation = GENERATION.with(Cell::get);
+    if ctx.player.with_untracked(|p| p.loading) {
+        return;
+    }
+    let status = client.status().await;
+    if !is_current_generation(generation) || active_proxy().is_none() {
+        return;
+    }
+    let state = ctx.player.get_untracked();
+    let Some(track) = state.current else { return };
+    let status = match status {
+        Ok(status) if status.mpd.reachable && status.current_track == Some(track.id) => status,
+        other => {
+            ACTIVE_PROXY.with(RefCell::take);
+            stop_playback(ctx);
+            ctx.toast(other.err().unwrap_or_else(|| "代理播放已中断或切换".into()));
+            return;
+        }
+    };
+    let mpd = status.mpd;
+    let playing = mpd.state.as_deref() == Some("play");
+    if mpd.state.as_deref() == Some("stop") {
+        ACTIVE_PROXY.with(RefCell::take);
+        stop_playback(ctx);
+        if state.playing {
+            ctx.player.update(|p| p.time = p.duration);
+            play_next(ctx, false);
+        }
+        return;
+    }
+    ctx.player.update(|p| {
+        if let Some(time) = mpd.elapsed.filter(|v| v.is_finite() && *v >= 0.0) {
+            p.time = time;
+        }
+        if let Some(duration) = mpd.duration.filter(|v| v.is_finite() && *v > 0.0) {
+            p.duration = duration;
+        }
+        p.playing = playing;
+    });
+    if playing != state.playing {
+        update_media_session(ctx, &track, playing);
+    }
+}
+
 pub fn spawn_ticker(ctx: AppCtx) {
     spawn_local(async move {
         loop {
             TimeoutFuture::new(250).await;
+            if let Some(client) = active_proxy() {
+                poll_proxy(&ctx, client).await;
+                TimeoutFuture::new(750).await;
+                continue;
+            }
             if ctx
                 .player
                 .with_untracked(|p| p.playing && p.current.is_some())
