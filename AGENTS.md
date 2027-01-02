@@ -105,7 +105,7 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 发布前额外运行 `cargo rustc --locked --release -p web --target wasm32-unknown-unknown -- -D warnings`，检查发布模式下的未使用代码。仅本地默认构建成功不能排除 CI 将警告视为错误。
 
-1. 更新 `Cargo.toml` 中的 workspace 版本，同步 `Cargo.lock` 中所有继承版本的包（v0.2.15 为 `nypm4tidal`、`shared`、`tidal-api`、`web`、`xtask`）。依赖已缓存时可运行 `cargo metadata --offline --format-version 1 >/dev/null`，检查差异不包含无关依赖升级，再运行带 `--locked` 的构建。同时更新 `luci-app-nypm4tidal/Makefile` 的 `PKG_VERSION` 及独立 `proxy/Cargo.toml`、`proxy/Cargo.lock`，不要把代理加入主工作区。可在 `.github/releases/vX.Y.Z.md` 编写说明，缺省时由 GitHub 生成。升级 wasm-bindgen 或 Binaryen 时同步更新工作流中的下载校验值。
+1. 更新 `Cargo.toml` 中的 workspace 版本，同步 `Cargo.lock` 中所有继承版本的包（v0.2.16 为 `nypm4tidal`、`shared`、`tidal-api`、`web`、`xtask`）。依赖已缓存时可运行 `cargo metadata --offline --format-version 1 >/dev/null`，检查差异不包含无关依赖升级，再运行带 `--locked` 的构建。同时更新 `luci-app-nypm4tidal/Makefile` 的 `PKG_VERSION` 及独立 `proxy/Cargo.toml`、`proxy/Cargo.lock`，不要把代理加入主工作区。可在 `.github/releases/vX.Y.Z.md` 编写说明，缺省时由 GitHub 生成。升级 wasm-bindgen 或 Binaryen 时同步更新工作流中的下载校验值。
 2. 推送与 workspace 匹配的 `vX.Y.Z` 标签，或在 Actions 中手动运行 Release，留空标签时自动使用 workspace 版本。已有标签必须指向当前构建的提交。工作流不会覆盖已发布的版本。
 3. 核对 Release 附件、校验值以及 `nypm4tidal --version` 和 `/api/health`。本地版本由 `crates/server/build.rs` 依次从 `NYPMTIDAL_VERSION`、匹配 `v*` 的 Git 标签与 workspace 版本解析。
 
@@ -123,4 +123,4 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ### 最近一次工作
 
-2027-01-02（UTC）：LuCI 发布目标、签名软件源及安装器已统一为树莓派 3B。官方 SDK 打包、实包隔离签名和索引校验、软件源测试与静态检查通过。尚未发布；安装前以线上页面标示的目标与架构为准。路由器安装与蓝牙播放未实测。
+2027-01-02（UTC）：已将树莓派 3B 版 LuCI、独立代理和主项目同步至 v0.2.16。锁定依赖、发布模式、主项目检查、代理冒烟及签名源隔离测试通过。正式发布后须核对全部附件、线上安装器和签名索引；路由器与蓝牙未实测。
