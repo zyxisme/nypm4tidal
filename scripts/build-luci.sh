@@ -40,9 +40,9 @@ unpack() {
 }
 
 # ImmortalWrt 25.12.3: SDK sha256sums and revisions from feeds.buildinfo.
-sdk_url=https://downloads.immortalwrt.org/releases/25.12.3/targets/bcm27xx/bcm2711
-unpack sdk.tar.zst 5fa05a6f937a427b94034d17b9667c5850c4bb6ab62861cc3b64c16871953b39 \
-    "$sdk_url/immortalwrt-sdk-25.12.3-bcm27xx-bcm2711_gcc-14.3.0_musl.Linux-x86_64.tar.zst" "$tmp/sdk"
+sdk_url=https://downloads.immortalwrt.org/releases/25.12.3/targets/bcm27xx/bcm2710
+unpack sdk-bcm2710.tar.zst 02be9d295cf375ee367f0d8a0eb77701f374eb7e95db1885c76499f605d00e40 \
+    "$sdk_url/immortalwrt-sdk-25.12.3-bcm27xx-bcm2710_gcc-14.3.0_musl.Linux-x86_64.tar.zst" "$tmp/sdk"
 
 # Only the pinned SDK host tools are needed to sign an existing Release.
 if [[ ${1:-} == --apk-tools ]]; then
@@ -85,7 +85,8 @@ EOF
 make defconfig
 grep -Eq "^CONFIG_PACKAGE_$pkg=[my]$" .config || { echo "LuCI package not enabled" >&2; exit 1; }
 grep -Fxq 'CONFIG_USE_APK=y' .config || { echo "SDK is not using APK" >&2; exit 1; }
-grep -Fxq 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a72"' .config || {
+grep -Fxq 'CONFIG_TARGET_bcm27xx_bcm2710=y' .config || { echo "Unexpected SDK target" >&2; exit 1; }
+grep -Fxq 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config || {
     echo "Unexpected SDK architecture" >&2
     exit 1
 }
@@ -114,7 +115,7 @@ import json, sys
 from pathlib import Path
 
 info = json.loads(Path(sys.argv[1]).read_text())["info"]
-if (info["name"], info["version"], info["arch"]) != (sys.argv[2], sys.argv[3], "aarch64_cortex-a72"):
+if (info["name"], info["version"], info["arch"]) != (sys.argv[2], sys.argv[3], "aarch64_cortex-a53"):
     raise SystemExit("Unexpected LuCI APK identity or target")
 deps = {"luci-base", "rpcd", "mpd-full", "pulseaudio-daemon-avahi", "bluez-daemon", "kmod-bluetooth"}
 if not deps.issubset(info["depends"]):

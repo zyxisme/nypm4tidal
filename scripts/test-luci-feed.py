@@ -11,7 +11,7 @@ import unittest
 
 APK = os.environ.get("APK", "apk")
 PACKAGE = "luci-app-nypm4tidal"
-ARCH = "aarch64_cortex-a72"
+ARCH = "aarch64_cortex-a53"
 SCRIPT = Path(__file__).with_name("luci-feed.py")
 
 
@@ -77,8 +77,15 @@ class FeedTest(unittest.TestCase):
                 self.assertFalse(b"PRIVATE KEY" in path.read_bytes())
         installer = self.site / "install.sh"
         command("sh", "-n", installer)
-        self.assertTrue(self.expected in installer.read_text())
-        self.assertFalse("--allow-untrusted" in installer.read_text())
+        script = installer.read_text()
+        self.assertIn("bcm27xx/bcm2710", script)
+        self.assertIn(ARCH, script)
+        page = (self.site / "index.html").read_text()
+        self.assertIn("树莓派 3B", page)
+        self.assertIn("bcm27xx/bcm2710", page)
+        self.assertIn(ARCH, page)
+        self.assertTrue(self.expected in script)
+        self.assertFalse("--allow-untrusted" in script)
 
     def test_install_and_upgrade(self):
         self.make_release(1)

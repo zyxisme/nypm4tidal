@@ -13,7 +13,7 @@ fail() { echo "$1" >&2; exit 1; }
 # shellcheck source=/dev/null
 . /etc/openwrt_release
 if [ "$DISTRIB_ID" != ImmortalWrt ] || [ "$DISTRIB_RELEASE" != 25.12.3 ] ||
-    [ "$DISTRIB_TARGET" != bcm27xx/bcm2711 ] || [ "$DISTRIB_ARCH" != aarch64_cortex-a72 ]; then
+    [ "$DISTRIB_TARGET" != bcm27xx/bcm2710 ] || [ "$DISTRIB_ARCH" != aarch64_cortex-a53 ]; then
     fail "固件或架构不匹配，未安装"
 fi
 command -v apk >/dev/null || fail "需要 APK 包管理器"

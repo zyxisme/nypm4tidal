@@ -45,7 +45,7 @@ chmod +x nypm4tidal-linux-x86_64
 
 ### 路由器蓝牙播放
 
-Release 另附 ImmortalWrt 25.12.3 树莓派 4（bcm27xx/bcm2711，aarch64_cortex-a72）的 LuCI APK，同样纳入校验清单。它不是安卓应用，也不是其他架构的通用包。安装及其他目标的编译方式见下方代理文档。
+Release 另附 ImmortalWrt 25.12.3 树莓派 3B（bcm27xx/bcm2710，aarch64_cortex-a53）的 LuCI APK，同样纳入校验清单。它不是安卓应用，也不是其他架构的通用包。安装及其他目标的编译方式见下方代理文档。
 
 维护者启用 GitHub Pages 后，可从[签名软件源](luci-app-nypm4tidal/README.md#使用签名软件源)安装；后续正式发布会自动更新源，路由器端按需升级。
 

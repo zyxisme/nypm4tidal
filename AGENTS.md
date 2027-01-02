@@ -46,7 +46,7 @@
 - 默认使用浏览器播放。网页控制密钥只保存在页面内存并与代理地址绑定，禁止写入共享偏好和本地缓存。切换目标应停用旧输出，不让过期轮询覆盖当前曲目；缺少代理配置不能静默改用浏览器。已下载页面的本地播放不走代理。
 - `shared::media_url` 返回相对路径，转发要保留服务基路径、原始查询及范围请求；代理只接收单文件，不拼接 DASH。MPD 回连地址与浏览器控制地址用途不同。主仓库校验不覆盖独立 crate，修改代理后在软件包目录执行 `cargo build --locked --manifest-path proxy/Cargo.toml` 和 `python3 tests/smoke.py`，使用默认独立目标目录。修改播放目标时另跑 Chromium 99 的 fixtures 和 settings 模式。模拟检查不等于蓝牙实机验收。
 
-- 发布包使用 ImmortalWrt 25.12.3 的树莓派 4 SDK（bcm27xx/bcm2711，aarch64_cortex-a72），通用软件包不能写死架构。复现时把临时目录、Rust 缓存和可选的 `LUCI_DOWNLOAD_DIR` 放在独立数据卷；准备工作流列出的宿主依赖、Python 3.11+ 和 `aarch64-unknown-linux-musl` Rust 目标，运行 `bash scripts/build-luci.sh`。切换 SDK 时同步核对 SDK 的 sha256sums、基础源修订、feeds.buildinfo、三个归档摘要、架构检查和文档。使用 SDK 的 Rust 规则与链接器、预装 Rust 目标和工具链库清单，不编译整套运行依赖；仅发布通过元数据、依赖、ELF 及内容检查的本包 APK，不能把同目录的其他包一起上传。
+- 发布包仅使用 ImmortalWrt 25.12.3 的树莓派 3B SDK（bcm27xx/bcm2710，aarch64_cortex-a53），通用软件包不能写死架构。复现时把临时目录、Rust 缓存和可选的 `LUCI_DOWNLOAD_DIR` 放在独立数据卷；准备工作流列出的宿主依赖、Python 3.11+ 和 `aarch64-unknown-linux-musl` Rust 目标，运行 `bash scripts/build-luci.sh`。切换 SDK 时同步核对 SDK 的 sha256sums、基础源修订、feeds.buildinfo、三个源码归档摘要、SDK 目标与架构检查、软件源、安装器及文档。使用 SDK 的 Rust 规则与链接器、预装 Rust 目标和工具链库清单，不编译整套运行依赖；仅发布通过元数据、依赖、ELF 及内容检查的本包 APK，不能把同目录的其他包一起上传。
 
 ## 构建与校验
 
@@ -123,4 +123,4 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ### 最近一次工作
 
-2027-01-02（UTC）：已核实 LuCI 软件源地址取自 Pages 站点的「软件源索引」链接，不是站点首页。索引可访问，且与线上安装器写入的源一致。首次安装应先核对公钥信任；下次正式发布触发、路由器安装与蓝牙播放仍未实测。
+2027-01-02（UTC）：LuCI 发布目标、签名软件源及安装器已统一为树莓派 3B。官方 SDK 打包、实包隔离签名和索引校验、软件源测试与静态检查通过。尚未发布；安装前以线上页面标示的目标与架构为准。路由器安装与蓝牙播放未实测。

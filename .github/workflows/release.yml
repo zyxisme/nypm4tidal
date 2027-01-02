@@ -201,7 +201,7 @@ jobs:
           retention-days: 7
 
   luci:
-    name: Build and verify LuCI APK (ImmortalWrt, Raspberry Pi 4)
+    name: Build and verify LuCI APK (ImmortalWrt, Raspberry Pi 3B)
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     needs: web
     runs-on: ubuntu-24.04

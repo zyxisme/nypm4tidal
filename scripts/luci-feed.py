@@ -12,7 +12,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 PACKAGE = "luci-app-nypm4tidal"
-ARCH = "aarch64_cortex-a72"
+ARCH = "aarch64_cortex-a53"
 FIRMWARE = "25.12.3"
 PREFIX = f"apk/immortalwrt/{FIRMWARE}/{ARCH}"
 APK = os.environ.get("APK", "apk")
@@ -101,7 +101,7 @@ def build(args):
             '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>LuCI 播放代理软件源</title><h1>LuCI 播放代理软件源</h1>'
-            f'<p>ImmortalWrt {FIRMWARE} · 树莓派 4 · {ARCH} · {version}</p>'
+            f'<p>ImmortalWrt {FIRMWARE} · 树莓派 3B · bcm27xx/bcm2710 · {ARCH} · {version}</p>'
             '<p>仅供匹配的固件使用。先下载并审阅脚本，再在路由器上使用 sh 执行。</p>'
             '<p><a href="install.sh" download>安装脚本</a> · '
             f'<a href="{PREFIX}/nypm4tidal.pem">签名公钥</a> · '
