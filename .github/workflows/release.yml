@@ -250,6 +250,7 @@ jobs:
         with:
           toolchain: ${{ needs.web.outputs.toolchain }}
           target: aarch64-linux-android,armv7-linux-androideabi
+          components: clippy
       - name: Prepare Android SDK and NDK
         run: |
           set -euo pipefail
