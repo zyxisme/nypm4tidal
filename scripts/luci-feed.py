@@ -35,7 +35,7 @@ def digest(path):
 
 def verify_release(directory, tag):
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "not a stable release")
-    assets = list(directory.glob("*.apk"))
+    assets = list(directory.glob(f"{PACKAGE}-*.apk"))
     require(len(assets) == 1, "expected one release APK")
     asset = assets[0]
     pattern = rf"{PACKAGE}-({re.escape(tag[1:])}-r[0-9]+)\.apk"

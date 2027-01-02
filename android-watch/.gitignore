@@ -1,3 +1,7 @@
 /.work/
 /build/
 /native/target/
+*.jks
+*.p12
+*.keystore
+*.pfx

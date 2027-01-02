@@ -13,8 +13,9 @@ mkdir -p build/{classes,gen,dex}
 aapt2 compile --dir res -o build/res.zip
 aapt2 link -I "$ANDROID_JAR" --manifest AndroidManifest.xml -o build/base.apk \
   --java build/gen build/res.zip
+mapfile -d '' -t sources < <(find src build/gen -name '*.java' -print0)
 javac -encoding UTF-8 --release 8 -classpath "$ANDROID_JAR" \
-  -d build/classes $(find src build/gen -name '*.java')
+  -d build/classes "${sources[@]}"
 jar cf build/classes.jar -C build/classes .
 d8 --min-api 26 --lib "$ANDROID_JAR" --output build/dex build/classes.jar
 (

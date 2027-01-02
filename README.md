@@ -6,6 +6,8 @@
 
 从 [GitHub Releases](https://github.com/zyxisme/nypm4tidal/releases/latest) 下载与系统和处理器匹配的单文件程序。Linux 和 Windows 均提供 x86_64 和 arm64 版本。可对照同一版本的 `SHA256SUMS.txt` 校验下载。
 
+华为 Watch 4 使用独立的原生 Android 客户端。请在同一版 Release 中选择 `nypm4tidal-watch-android.apk`，按 `SHA256SUMS.txt` 核对后再安装。另一个以 `luci-app-` 开头的 APK 是路由器软件包，不能装到手表。见[手表安装与验证](android-watch/README.md)。
+
 例如，在 Linux x86_64 上将程序和校验文件放在同一个目录，执行以下命令。
 
 ```bash

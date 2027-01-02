@@ -1,6 +1,12 @@
 # nypm4tidal · Android Watch
 
-为可运行 Android APK 的华为 Watch 4 准备的独立原生客户端。以 466 × 466 为设计基准，按短边缩放。应用进程内运行 Rust 逻辑，不依赖手机伴侣、网页服务或 WebView。**当前是可构建的真机验证版，不是已完成等价验收的正式版。** 不同地区及系统版本的 APK 安装策略、第三方表冠事件和音频解码能力需要单独确认。
+面向华为 Watch 4 的独立原生 Android 客户端，不使用 WebView，不需要手机伴侣或本机监听端口。设备必须允许运行第三方 Android APK。发行包已纳入自动构建；打包检查不能替代手表实测，安装、表冠、解码、授权和后台播放尚待真机验收，功能对照见 [PLAN.md](PLAN.md)。
+
+## 选择与升级安装包
+
+从项目 Release 下载 `nypm4tidal-watch-android.apk`，用同版 `SHA256SUMS.txt` 核对文件完整性。此包包含 `arm64-v8a` 与 `armeabi-v7a`，最低 API 26，目标 API 35。不要选择以 `luci-app-` 开头的路由器包。安装前确认手表固件支持相应平台、架构和安装方式。
+
+后续正式版本使用同一签名、递增的版本码。早期测试包、本地构建包或自行签名的包可能无法直接覆盖升级。遇到签名不匹配时先保全本地资料，勿通过清除数据、卸载或绕过验证来处理。
 
 ## 如何操作
 
@@ -12,7 +18,7 @@
 
 ## 构建与检查
 
-从本目录运行，宿主为 Linux x86_64。使用项目 Rust 工具链，安装 aarch64-linux-android 和 armv7-linux-androideabi 两个标准库目标；另需 JDK 17、Android 35 平台、Build Tools、包含 API 26 编译器的 Android NDK、Python 3。使用独立数据卷存放项目、构建目录、Rust 缓存和临时目录。
+从本目录运行，宿主为 Linux x86_64。使用项目 Rust 工具链，安装 aarch64-linux-android 和 armv7-linux-androideabi 两个标准库目标；另需 JDK 17、Android 35 平台、Build Tools、包含 API 26 编译器的 Android NDK、Python 3。使用独立数据卷存放项目、构建目录、Rust 缓存和临时目录。 测试和签名脚本使用 Python 3.11 或更高版本。CI 使用 JDK 17、平台 35、Build Tools 35.0.0 和 NDK r27d。
 
 将 JAVA_HOME 指向 JDK，ANDROID_JAR 指向平台 android.jar，BUILD_TOOLS 指向含 aapt2、d8、zipalign、apksigner 的工具目录，ANDROID_NDK_HOME 指向 NDK 根目录。先检查依赖，再运行：
 
@@ -25,6 +31,12 @@ cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warn
 构建产生双架构测试 APK（build/nypm4tidal.apk）和未签名的对齐包（build/aligned.apk）。最低 Android API 26，目标 API 35。测试签名每次在隔离目录临时创建，**不能用于长期部署或直接覆盖前一次测试安装**。需要保留下载并滚动更新时，应在首次安装前自行用固定且妥善保管的签名签署对齐包，后续沿用同一签名。不要通过卸载已有应用绕过签名不匹配。
 
 测试包含 Rust 路由与设置检查、宿主 JVM 加载实际 JNI 库、队列及圆屏几何断言、APK 签名、对齐、清单、两种 ELF 架构、JNI 导出和无网页运行时检查。测试不会调用真实音乐服务。主工作区的 cargo xtask check 不能代替独立测试。修改主工作区版本后，复核 native/Cargo.lock 中两个路径依赖的版本。
+
+### 发行维护
+
+- 每次发布同步工作区、`native/Cargo.toml`、`native/Cargo.lock` 和 `AndroidManifest.xml`。`versionName` 使用工作区版本，`versionCode` 为主版本乘一百万、次版本乘一千再加修订号；后两段均须小于一千，结果必须递增且不超过 Android 上限。包测试直接核对 APK 中的版本、SDK 和调试标记。
+- 普通构建只用临时签名。版本标签及默认分支手动发布时，构建任务只传递已对齐的未签名包。独立签名任务用长期密钥签署，并校对证书摘要，再复查包结构和签名。未配置、证书不符或任何检查失败时不得发布。
+- 首次启用仅限获授权的维护者。在目标仓库核实权限并完成本地构建与测试后，运行 `python3 scripts/setup-watch-signing.py`，用 `--register` 指向仓库外、受保护且尚不存在的绝对目录。该步骤只用于首次登记，先备份并试签，再将签名材料写入仓库的 Actions 密钥，将证书摘要写入变量。已有任何登记项就会停止。妥善离线保管备份，限制仓库写入与工作流修改权限。中途失败、迁移或恢复时核实原证书，使用原备份恢复缺失的设置，不重新生成或替换签名。
 
 ## 代码与边界
 

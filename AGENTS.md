@@ -101,11 +101,11 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 ## 发布
 
-`.github/workflows/release.yml` 对主分支和 PR 构建前端并运行 `cargo xtask check`。发布时复用同一份前端，构建 Linux musl 和 Windows MSVC 的 x86_64、arm64 产物。四个程序都要通过 HTTP 冒烟测试和版本检查，Linux 另检查静态链接、HTTPS 和 HTTP/2。发布附件还包括一个 LuCI APK 及覆盖五件产物的 `SHA256SUMS.txt`。发布须等待主校验、四平台构建和代理任务全部成功。
+`.github/workflows/release.yml` 对主分支和 PR 构建前端并运行 `cargo xtask check`。发布时复用同一份前端，构建 Linux musl 和 Windows MSVC 的 x86_64、arm64 产物。四个程序都要通过 HTTP 冒烟测试和版本检查，Linux 另检查静态链接、HTTPS 和 HTTP/2。发布附件还包括一个 LuCI APK、一个双架构 Android 手表 APK 及覆盖六件产物的 `SHA256SUMS.txt`。发布须等待主校验、四平台、代理和手表构建签名任务全部成功。路由器软件源只处理 LuCI 包，禁止按通用 APK 后缀选择。
 
 发布前额外运行 `cargo rustc --locked --release -p web --target wasm32-unknown-unknown -- -D warnings`，检查发布模式下的未使用代码。仅本地默认构建成功不能排除 CI 将警告视为错误。
 
-1. 更新 `Cargo.toml` 中的 workspace 版本，同步 `Cargo.lock` 中所有继承版本的包（v0.2.16 为 `nypm4tidal`、`shared`、`tidal-api`、`web`、`xtask`）。依赖已缓存时可运行 `cargo metadata --offline --format-version 1 >/dev/null`，检查差异不包含无关依赖升级，再运行带 `--locked` 的构建。同时更新 `luci-app-nypm4tidal/Makefile` 的 `PKG_VERSION` 及独立 `proxy/Cargo.toml`、`proxy/Cargo.lock`，不要把代理加入主工作区。可在 `.github/releases/vX.Y.Z.md` 编写说明，缺省时由 GitHub 生成。升级 wasm-bindgen 或 Binaryen 时同步更新工作流中的下载校验值。
+1. 更新 `Cargo.toml` 中的 workspace 版本，同步 `Cargo.lock` 中所有继承版本的包（v0.2.17 为 `nypm4tidal`、`shared`、`tidal-api`、`web`、`xtask`）。依赖已缓存时可运行 `cargo metadata --offline --format-version 1 >/dev/null`，检查差异不包含无关依赖升级，再运行带 `--locked` 的构建。同时更新 `luci-app-nypm4tidal/Makefile` 的 `PKG_VERSION` 及独立 `proxy/Cargo.toml`、`proxy/Cargo.lock`，不要把代理加入主工作区。手表独立工作区也需同步 `android-watch/native/Cargo.toml`、`Cargo.lock` 和 `android-watch/AndroidManifest.xml` 的版本，版本码按主版本乘一百万、次版本乘一千再加修订号计算。可在 `.github/releases/vX.Y.Z.md` 编写说明，缺省时由 GitHub 生成。升级 wasm-bindgen 或 Binaryen 时同步更新工作流中的下载校验值。
 2. 推送与 workspace 匹配的 `vX.Y.Z` 标签，或在 Actions 中手动运行 Release，留空标签时自动使用 workspace 版本。已有标签必须指向当前构建的提交。工作流不会覆盖已发布的版本。
 3. 核对 Release 附件、校验值以及 `nypm4tidal --version` 和 `/api/health`。本地版本由 `crates/server/build.rs` 依次从 `NYPMTIDAL_VERSION`、匹配 `v*` 的 Git 标签与 workspace 版本解析。
 
@@ -127,6 +127,8 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 - `android-watch/native/` 是独立锁文件的 Rust 工作区，通过 JNI 复用 shared、tidal-api 和服务端模块，不并入主 workspace。变更共享接口、依赖或版本后复核手表锁文件、跨架构编译与 Java 字段映射。构建工具、环境变量和真机验收见 `android-watch/README.md` 与 `android-watch/PLAN.md`。
 - 在手表目录先运行 `bash build.sh`，再运行 `bash test.sh` 和 `cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings`。主仓库校验不包含本工程。临时签名不能覆盖前一次测试安装，不得为升级擅自清除数据或卸载应用。宿主检查不能代替真机安装、表冠、授权、解码和后台验证。
 
+- `watch` 使用 JDK 17、Android 平台 35、Build Tools 35.0.0、NDK r27d、Python 3.11+ 和双 Rust 目标，普通构建仅用临时签名测试。版本标签与默认分支手动发布时，独立 `sign-watch` 任务接收已对齐未签名包，校验长期证书、版本和结构后方可发布 `nypm4tidal-watch-android.apk`。签名已登记，不要重复运行首次配置或重建密钥，备份和恢复规则见手表文档。
+
 ### 最近一次工作
 
-2027-01-02（UTC）：清理当前工程旧手表试作的两份调试产物，新建原生圆屏客户端。双架构测试 APK、宿主 JNI、包结构、独立 Clippy 和主工作区校验通过。未完成真机及原版逐项等价验收。
+2027-01-02（UTC）：接入手表双架构构建、独立正式签名及六件产物发布校验，版本同步至 0.2.17。主工作区、手表、代理、混合附件软件源及工作流本地检查通过。真机安装、升级、授权、播放与逐项功能对照仍待验证。

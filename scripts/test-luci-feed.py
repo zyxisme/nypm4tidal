@@ -51,7 +51,13 @@ class FeedTest(unittest.TestCase):
                 "--output", self.package)
         self.original = self.package.read_bytes()
         digest = hashlib.sha256(self.original).hexdigest()
-        (self.assets / "SHA256SUMS.txt").write_text(f"{digest}  {self.package.name}\n")
+        # A full release also contains an Android APK. Only the LuCI APK belongs in the feed.
+        watch = self.assets / "nypm4tidal-watch-android.apk"
+        watch.write_bytes(os.urandom(32))
+        watch_digest = hashlib.sha256(watch.read_bytes()).hexdigest()
+        (self.assets / "SHA256SUMS.txt").write_text(
+            f"{watch_digest}  {watch.name}\n{digest}  {self.package.name}\n"
+        )
 
     def build(self, *, valid=True):
         env = dict(os.environ, LUCI_FEED_SIGNING_KEY=self.key.decode(),
