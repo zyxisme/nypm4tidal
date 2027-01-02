@@ -115,6 +115,12 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 
 本地 `docs/reference/YesPlayMusic/` 为界面对照资料，不参与构建或提交。
 
+### LuCI 签名软件源
+
+- 启用仓库公钥摘要变量后，`.github/workflows/release.yml` 的 `luci-feed` 仅在 Release 成功后调用 `.github/workflows/luci-feed.yml`。首次部署或重试从默认分支手动运行 LuCI feed，始终取最新正式版，勿为重建源覆盖 Release。Pages 是整站替换，先确认没有其他站点。仓库配置、信任迁移和安装边界见 `luci-app-nypm4tidal/README.md`。
+- `scripts/setup-luci-feed.sh` 仅供获授权的维护者在本机首次注册，备份留在版本库外。使用长期密钥与绑定的公钥摘要，不能在 CI 每次重建信任。只签已核对校验清单的 APK 副本和单包索引，原始附件及其校验值不变。安装器不得跳过签名验证或覆盖已有的不同信任。
+- 修改源、签名、安装或 SDK 后，在独立数据卷的临时目录中准备工具：从项目根执行 `bash scripts/build-luci.sh --apk-tools "$TMPDIR/host"`（目标须不存在），再执行 `APK="$TMPDIR/host/bin/apk" python3 scripts/test-luci-feed.py`，同时用 ShellCheck、actionlint 检查脚本和工作流。更换 SDK 应同步调整安装器和源布局。源自动更新不代表路由器已自动升级。
+
 ### 最近一次工作
 
-2027-01-02（UTC）：已核对 0.2.15 的 LuCI 安装步骤与 GitHub 软件源方案。当前 Release 提供树莓派 4 的单包 APK 和校验清单，未发布软件源索引；安装后须先通过 UCI 启用代理，LuCI 页面不负责启动服务。未改动程序、部署软件源或进行路由器及蓝牙实机验收。
+2027-01-02（UTC）：LuCI 签名软件源及正式发布后的自动更新已在本地实现。真实 SDK 安装包签名、索引及下载，隔离安装与升级、信任拒绝、工作流静态检查均通过。未推送、配置远端或部署 Pages，未做路由器和蓝牙实机验收。

@@ -289,3 +289,15 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           gh release create "$TAG" --target "$GITHUB_SHA" --title "nypm4tidal $TAG" \
             "${notes[@]}" "${assets[@]}" SHA256SUMS.txt
+
+  luci-feed:
+    # Unconfigured forks can still publish the standalone release.
+    if: vars.LUCI_FEED_KEY_SHA256 != ''
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/luci-feed.yml
+    secrets:
+      LUCI_FEED_SIGNING_KEY: ${{ secrets.LUCI_FEED_SIGNING_KEY }}

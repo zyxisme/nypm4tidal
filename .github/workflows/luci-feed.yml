@@ -1,0 +1,94 @@
+name: LuCI feed
+
+on:
+  workflow_call:
+    secrets:
+      LUCI_FEED_SIGNING_KEY:
+        required: true
+  workflow_dispatch:
+
+# Resolve the latest stable release inside the lock, including on retries.
+concurrency:
+  group: luci-feed-pages
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  prepare:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
+      (startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Locate the published stable release and Pages site
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY_DIGEST: ${{ vars.LUCI_FEED_KEY_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$KEY_DIGEST" =~ ^[a-f0-9]{64}$ ]] || { echo "Configure LuCI feed signing first"; exit 1; }
+          site=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq 'select(.build_type == "workflow") | .html_url' 2>/dev/null)
+          [[ "$site" == https://* && "$site" != *$'\n'* ]] || { echo "Select GitHub Actions as the Pages source"; exit 1; }
+          tag=$(gh release view --json tagName --jq .tagName 2>/dev/null)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$tag" --dir "$RUNNER_TEMP/assets" \
+            --pattern 'luci-app-nypm4tidal-*.apk' --pattern SHA256SUMS.txt >/dev/null 2>&1
+          printf 'tag=%s\nsite=%s\n' "$tag" "$site" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare pinned SDK tools and test isolated clients
+        env:
+          APK: ${{ runner.temp }}/host/bin/apk
+        run: |
+          set -euo pipefail
+          bash scripts/build-luci.sh --apk-tools "$RUNNER_TEMP/host" >/dev/null 2>&1 || { echo "SDK preparation failed"; exit 1; }
+          python3 scripts/test-luci-feed.py
+
+      - name: Sign and verify only the release APK and its index
+        env:
+          APK: ${{ runner.temp }}/host/bin/apk
+          LUCI_FEED_SIGNING_KEY: ${{ secrets.LUCI_FEED_SIGNING_KEY }}
+          LUCI_FEED_KEY_SHA256: ${{ vars.LUCI_FEED_KEY_SHA256 }}
+          TAG: ${{ steps.source.outputs.tag }}
+          SITE: ${{ steps.source.outputs.site }}
+        run: |
+          python3 scripts/luci-feed.py --tag "$TAG" --site "$SITE" \
+            --assets "$RUNNER_TEMP/assets" --output "$RUNNER_TEMP/site"
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - name: Reject a superseded build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null)" == "$TAG" ]]
+      - name: Publish the signed repository
+        id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

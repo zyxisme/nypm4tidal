@@ -43,6 +43,15 @@ unpack() {
 sdk_url=https://downloads.immortalwrt.org/releases/25.12.3/targets/bcm27xx/bcm2711
 unpack sdk.tar.zst 5fa05a6f937a427b94034d17b9667c5850c4bb6ab62861cc3b64c16871953b39 \
     "$sdk_url/immortalwrt-sdk-25.12.3-bcm27xx-bcm2711_gcc-14.3.0_musl.Linux-x86_64.tar.zst" "$tmp/sdk"
+
+# Only the pinned SDK host tools are needed to sign an existing Release.
+if [[ ${1:-} == --apk-tools ]]; then
+    [[ $# == 2 && ! -e $2 ]] || { echo "Expected a new host tools directory" >&2; exit 1; }
+    mv "$tmp/sdk/staging_dir/host" "$2"
+    "$2/bin/apk" --version >/dev/null
+    exit 0
+fi
+
 unpack packages.tar.gz fe0f55dd7be732c5ed46c9f8f57846066debe15339036973e2513de5b8fdfe5f \
     "https://codeload.github.com/immortalwrt/packages/tar.gz/d9d90fbce5d96da98e82d631cdc9601fca70882b" "$tmp/packages"
 unpack luci.tar.gz 072756232c76fc072529b7b87747cb3c666bd1520198e4a95917305e0eda99eb \
