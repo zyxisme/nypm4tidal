@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Midnight record, blue rim and a four-diamond equalizer inside the play mark. -->
+    <path android:fillColor="#101626" android:pathData="M54,0A54,54 0,1 0,54,108A54,54 0,1 0,54,0Z"/>
+    <path android:fillColor="#335FFF" android:pathData="M54,7A47,47 0,1 0,54,101A47,47 0,1 0,54,7Z"/>
+    <path android:fillColor="#2344CE" android:pathData="M13,77Q44,43 92,26A47,47 0,0 1,13,77Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M33,29Q33,22 40,26L84,50Q91,54 84,58L40,82Q33,86 33,78Z"/>
+    <path android:fillColor="#203CA3" android:pathData="M38,51L44,45L50,51L44,57ZM51,51L57,45L63,51L57,57ZM64,51L70,45L76,51L70,57ZM51,64L57,58L63,64L57,70Z"/>
+</vector>

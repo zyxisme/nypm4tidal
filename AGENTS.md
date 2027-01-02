@@ -121,6 +121,12 @@ BASE_URL=http://127.0.0.1:3000 E2E_MODE=fixtures node scripts/chrome99-e2e.js
 - `scripts/setup-luci-feed.sh` 仅供获授权的维护者在本机首次注册，备份留在版本库外。使用长期密钥与绑定的公钥摘要，不能在 CI 每次重建信任。只签已核对校验清单的 APK 副本和单包索引，原始附件及其校验值不变。安装器不得跳过签名验证或覆盖已有的不同信任。
 - 修改源、签名、安装或 SDK 后，在独立数据卷的临时目录中准备工具：从项目根执行 `bash scripts/build-luci.sh --apk-tools "$TMPDIR/host"`（目标须不存在），再执行 `APK="$TMPDIR/host/bin/apk" python3 scripts/test-luci-feed.py`，同时用 ShellCheck、actionlint 检查脚本和工作流。更换 SDK 应同步调整安装器和源布局。源自动更新不代表路由器已自动升级。
 
+### Android 手表客户端
+
+- `android-watch/` 是独立原生 Android 工程，应用名 nypm4tidal。以华为 Watch 4 圆屏和表冠为目标，保留触摸备用操作，不使用 WebView、手机伴侣或本机监听端口。默认本机播放，可选路由器输出；控制资料只在内存中使用，从已下载页面播放不走代理。
+- `android-watch/native/` 是独立锁文件的 Rust 工作区，通过 JNI 复用 shared、tidal-api 和服务端模块，不并入主 workspace。变更共享接口、依赖或版本后复核手表锁文件、跨架构编译与 Java 字段映射。构建工具、环境变量和真机验收见 `android-watch/README.md` 与 `android-watch/PLAN.md`。
+- 在手表目录先运行 `bash build.sh`，再运行 `bash test.sh` 和 `cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings`。主仓库校验不包含本工程。临时签名不能覆盖前一次测试安装，不得为升级擅自清除数据或卸载应用。宿主检查不能代替真机安装、表冠、授权、解码和后台验证。
+
 ### 最近一次工作
 
-2027-01-02（UTC）：v0.2.16 已正式发布，树莓派 3B 签名软件源已自动部署。四平台构建、五件附件摘要、线上公钥绑定、包与索引签名、隔离刷新和下载比对均通过。空白隔离根先初始化包数据库，再验证软件源。路由器安装与蓝牙播放未实测。
+2027-01-02（UTC）：清理当前工程旧手表试作的两份调试产物，新建原生圆屏客户端。双架构测试 APK、宿主 JNI、包结构、独立 Clippy 和主工作区校验通过。未完成真机及原版逐项等价验收。
